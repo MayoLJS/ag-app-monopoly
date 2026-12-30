@@ -17,6 +17,7 @@ import {
 } from '../services/authService';
 import { roomStorage, type MonopolyRoom } from '../services/roomStorage';
 import type {
+  ActivityEvent,
   ChatMessage,
   PlayerSetup,
   PublicProfileSummary,
@@ -54,6 +55,32 @@ function syncUrlRoomCode(code: string | null) {
     window.history.replaceState({}, '', url.toString());
   } catch {
     // Ignore in restricted environments
+  }
+}
+
+function getSeatStorageKey(roomCode: string): string {
+  return `family-tycoon:seat:${roomCode.trim().toUpperCase()}`;
+}
+
+function readClaimedSeat(roomCode: string | undefined): string | null {
+  if (!roomCode) return null;
+  try {
+    return window.localStorage.getItem(getSeatStorageKey(roomCode));
+  } catch {
+    return null;
+  }
+}
+
+function writeClaimedSeat(roomCode: string, playerId: string | null): void {
+  try {
+    const key = getSeatStorageKey(roomCode);
+    if (playerId) {
+      window.localStorage.setItem(key, playerId);
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore restricted storage
   }
 }
 
@@ -96,8 +123,17 @@ export function useGameStore() {
   const [profilesSummary, setProfilesSummary] = useState<PublicProfileSummary[]>([]);
   const [vapidPublicKey, setVapidPublicKey] = useState<string | null>(null);
 
-  // Only used inside the LNDN Demo Sandbox
-  const [demoViewingPlayerId, setDemoViewingPlayerId] = useState<string>('p-sarah');
+  // Used inside the LNDN Demo Sandbox (supports both Pass-and-Play and device seat lock)
+  const [claimedSeatsByCode, setClaimedSeatsByCode] = useState<Record<string, string | null>>({});
+  const [demoViewingPlayerId, setDemoViewingPlayerId] = useState<string>(() => {
+    const existing = roomStorage.listRooms();
+    const first = existing[0];
+    const savedSeat = readClaimedSeat(first?.code);
+    if (savedSeat && first?.state.players.some((p) => p.id === savedSeat)) {
+      return savedSeat;
+    }
+    return first?.state.turn.activePlayerId ?? 'p-sarah';
+  });
 
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('connecting');
   const [syncDriver, setSyncDriver] = useState<string | null>(null);
@@ -133,13 +169,35 @@ export function useGameStore() {
     });
   }, []);
 
-  // Derive strict viewingPlayerId:
-  // - In real family rooms: ALWAYS locked to your signed-in profile ID (cannot play as others!)
-  // - In Demo Sandbox (LNDN): allows pass-and-play switching for exploration
+  // Resolve seat lock:
+  // - Real family rooms (!activeRoom.isDemo): ALWAYS locked to signed-in PIN profile
+  // - Demo Sandbox (LNDN): optional device seat lock or Pass-and-Play
+  const isRealLockedRoom = Boolean(activeRoom && !activeRoom.isDemo && currentUser);
+
+  const rawDemoClaimedSeat =
+    activeRoom && activeRoom.isDemo
+      ? activeRoom.code in claimedSeatsByCode
+        ? claimedSeatsByCode[activeRoom.code]
+        : readClaimedSeat(activeRoom.code)
+      : null;
+
+  const claimedPlayerId = isRealLockedRoom
+    ? currentUser?.id ?? null
+    : activeRoom &&
+      rawDemoClaimedSeat &&
+      activeRoom.state.players.some((p) => p.id === rawDemoClaimedSeat)
+    ? rawDemoClaimedSeat
+    : null;
+
+  const isSeatLocked = isRealLockedRoom || claimedPlayerId !== null;
+
   const effectiveViewingPlayerId = (() => {
     if (!activeRoom) return currentUser?.id ?? demoViewingPlayerId;
-    if (!activeRoom.isDemo && currentUser) {
+    if (isRealLockedRoom && currentUser) {
       return currentUser.id;
+    }
+    if (claimedPlayerId) {
+      return claimedPlayerId;
     }
     if (activeRoom.state.players.some((p) => p.id === demoViewingPlayerId)) {
       return demoViewingPlayerId;
@@ -156,6 +214,65 @@ export function useGameStore() {
       setDemoViewingPlayerId(nextId);
     },
     [activeRoom, showToast]
+  );
+
+  const claimSeat = useCallback(
+    (playerId: string) => {
+      if (!activeRoom) return;
+      if (!activeRoom.isDemo) {
+        showToast('Real family games are automatically locked to your PIN profile.', 'info');
+        return;
+      }
+      const target = activeRoom.state.players.find((p) => p.id === playerId);
+      if (!target) return;
+      writeClaimedSeat(activeRoom.code, playerId);
+      setClaimedSeatsByCode((prev) => ({ ...prev, [activeRoom.code]: playerId }));
+      setDemoViewingPlayerId(playerId);
+      showToast(`Locked this device to ${target.token} ${target.name}`, 'success');
+    },
+    [activeRoom, showToast]
+  );
+
+  const enablePassAndPlay = useCallback(() => {
+    if (!activeRoom) return;
+    if (!activeRoom.isDemo) {
+      showToast('Pass-and-Play is only available in the Demo Sandbox.', 'warning');
+      return;
+    }
+    writeClaimedSeat(activeRoom.code, null);
+    setClaimedSeatsByCode((prev) => ({ ...prev, [activeRoom.code]: null }));
+    showToast('Pass-and-Play unlocked — anyone can switch seats on this device.', 'info');
+  }, [activeRoom, showToast]);
+
+  const persistDemoOrLocalRoom = useCallback(
+    (updatedRoom: MonopolyRoom, syncKind: 'game' | 'social' = 'game') => {
+      const expectedVersion = updatedRoom.version;
+      const stamped: MonopolyRoom = {
+        ...updatedRoom,
+        version: (updatedRoom.version ?? 0) + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      upsertLocalRoom(stamped);
+
+      if (updatedRoom.isDemo && syncStatus === 'synced') {
+        isPushingRef.current = true;
+        void roomStorage
+          .pushCloudRoom(stamped, { expectedVersion, kind: syncKind })
+          .then((res) => {
+            isPushingRef.current = false;
+            if (!res) return;
+            if (res.driver) setSyncDriver(res.driver);
+            setSyncStatus('synced');
+            if (res.conflict && res.room) {
+              upsertLocalRoom(res.room);
+              showToast('Another family member just moved — synced latest board!', 'warning');
+            } else if (res.room) {
+              upsertLocalRoom(res.room);
+            }
+          });
+      }
+    },
+    [upsertLocalRoom, showToast, syncStatus]
   );
 
   // Bootstrap auth + cloud rooms + ?room=CODE invite deep-link
@@ -487,7 +604,7 @@ export function useGameStore() {
 
   // Authoritative Game Action (strictly locked to signed-in profile in real rooms!)
   const dispatchGameAction = useCallback(
-    (action: MonopolyAction): { ok: boolean; error?: string } => {
+    (action: MonopolyAction): { ok: boolean; error?: string; events?: ActivityEvent[] } => {
       if (!activeRoom) return { ok: false, error: 'No active game room.' };
       const isRealCloudRoom = !activeRoom.isDemo && syncStatus === 'synced';
 
@@ -514,7 +631,7 @@ export function useGameStore() {
               showToast(res.error, 'error');
             }
           });
-        return { ok: true };
+        return { ok: true, events: localResult.events };
       }
 
       // Demo sandbox or offline local mode
@@ -525,17 +642,10 @@ export function useGameStore() {
         state: localResult.state,
         activityLog: [...[...localResult.events].reverse(), ...activeRoom.activityLog].slice(0, 120),
       };
-      upsertLocalRoom(updatedRoom);
-      if (activeRoom.isDemo && syncStatus === 'synced') {
-        isPushingRef.current = true;
-        void roomStorage.pushCloudRoom(updatedRoom).then((res) => {
-          isPushingRef.current = false;
-          if (res?.room) upsertLocalRoom(res.room);
-        });
-      }
-      return { ok: true };
+      persistDemoOrLocalRoom(updatedRoom, 'game');
+      return { ok: true, events: localResult.events };
     },
-    [activeRoom, syncStatus, showToast, upsertLocalRoom]
+    [activeRoom, syncStatus, showToast, upsertLocalRoom, persistDemoOrLocalRoom]
   );
 
   const sendChatMessage = useCallback(
@@ -784,6 +894,10 @@ export function useGameStore() {
     activeRoom,
     viewingPlayerId: effectiveViewingPlayerId,
     setViewingPlayerId,
+    claimedPlayerId,
+    isSeatLocked,
+    claimSeat,
+    enablePassAndPlay,
     syncStatus,
     syncDriver,
     toast,

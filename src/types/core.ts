@@ -93,6 +93,8 @@ export interface GameRoom<TState = unknown, TRules = unknown> {
   playerWhatsapp?: Record<string, string>;
   createdAt: string;
   updatedAt: string;
+  /** Monotonic server revision number for conflict-safe multi-device sync */
+  version?: number;
   rules: TRules;
   state: TState;
   activityLog: ActivityEvent[];

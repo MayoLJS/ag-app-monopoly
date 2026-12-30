@@ -6,7 +6,8 @@ import {
 } from '../games/monopoly/boardData';
 import { getOwnedTileIds, getPlayerNetWorth } from '../games/monopoly/monopolyEngine';
 import type { MonopolyGameState } from '../games/monopoly/types';
-import { formatCurrency, formatTimeRemaining } from '../utils/formatters';
+import { formatTimeRemaining } from '../utils/formatters';
+import { AnimatedCurrency } from './AnimatedCurrency';
 
 interface LeaderboardProps {
   state: MonopolyGameState;
@@ -118,7 +119,7 @@ export const Leaderboard: React.FC<LeaderboardProps> = ({
                       )}
                     </div>
                     <p className="font-mono-num text-[11px] text-slate-400">
-                      Net {formatCurrency(netWorth)} • {ownedIds.length}{' '}
+                      Net <AnimatedCurrency value={netWorth} showDelta={false} /> • {ownedIds.length}{' '}
                       {ownedIds.length === 1 ? 'deed' : 'deeds'}
                     </p>
                   </div>
@@ -126,8 +127,8 @@ export const Leaderboard: React.FC<LeaderboardProps> = ({
 
                 {/* Cash balance */}
                 <div className="text-right shrink-0">
-                  <p className="font-mono-num text-sm font-extrabold text-emerald-300">
-                    {formatCurrency(player.cash)}
+                  <p className="text-sm font-extrabold text-emerald-300">
+                    <AnimatedCurrency value={player.cash} showDelta />
                   </p>
                   {player.getOutOfJailCards > 0 && (
                     <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-300">

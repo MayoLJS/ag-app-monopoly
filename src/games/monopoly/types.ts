@@ -84,6 +84,7 @@ export interface PropertyState {
 }
 
 export type TurnTimerOption = 0 | 12 | 24 | 48; // hours, 0 = None
+export type MaxTurnsOption = 0 | 25 | 40; // 0 = Classic (Last Tycoon Standing)
 
 export interface MonopolyHouseRules {
   freeParkingJackpot: boolean;
@@ -91,6 +92,10 @@ export interface MonopolyHouseRules {
   auctionsEnabled: boolean;
   turnTimerHours: TurnTimerOption;
   evenBuildingRule: boolean;
+  /** Deal 2 balanced starter deeds per player on Turn 1 for faster trading & action */
+  expressStart?: boolean;
+  /** Optional turn-limit victory (highest net worth wins when reached); 0 = Classic */
+  maxTurns?: MaxTurnsOption;
 }
 
 export interface PendingDecision {

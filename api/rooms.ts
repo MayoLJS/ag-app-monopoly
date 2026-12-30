@@ -105,8 +105,8 @@ export async function POST(request: Request): Promise<Response> {
         chatMessages: [],
       };
 
-      const saved = await writeRoom(newRoom);
-      return json({ driver: getActiveDriver(), room: saved }, 201);
+      const result = await writeRoom(newRoom);
+      return json({ driver: getActiveDriver(), room: result.room }, 201);
     }
 
     // Fallback: direct room seed (e.g., demo room LNDN)
@@ -115,8 +115,8 @@ export async function POST(request: Request): Promise<Response> {
       return json({ error: 'Missing valid room payload' }, 400);
     }
 
-    const saved = await writeRoom(room);
-    return json({ driver: getActiveDriver(), room: saved }, 201);
+    const result = await writeRoom(room);
+    return json({ driver: getActiveDriver(), room: result.room }, 201);
   } catch (error) {
     console.error('[POST /api/rooms]', error);
     return json({ error: 'Failed to save room' }, 500);

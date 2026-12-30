@@ -14,8 +14,10 @@ import {
   MapPin,
   MessageCircle,
   Plus,
+  Sparkles,
   Trophy,
   UserCheck,
+  Zap,
 } from 'lucide-react';
 import { BOARD_TILE_MAP, COLOR_GROUP_META, STREET_COLOR_GROUPS } from '../games/monopoly/boardData';
 import { canBuildHouseOnTile, ownsFullColorGroup } from '../games/monopoly/monopolyEngine';
@@ -25,6 +27,8 @@ import type {
   MonopolyHouseRules,
 } from '../games/monopoly/types';
 import { formatCurrency, formatTimeRemaining } from '../utils/formatters';
+import { TactileDie } from './DiceDisplay';
+import { NextStopsPreview } from './NextStopsPreview';
 
 interface ActiveTurnCardProps {
   state: MonopolyGameState;
@@ -33,6 +37,7 @@ interface ActiveTurnCardProps {
   isDemo: boolean;
   whatsappNudgeUrl: string | null;
   isRolling: boolean;
+  isSeatLocked: boolean;
   onAction: (action: MonopolyAction) => { ok: boolean; error?: string };
   onSwitchToActive: (playerId: string) => void;
   onOpenManage: () => void;
@@ -48,6 +53,7 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
   isDemo,
   whatsappNudgeUrl,
   isRolling,
+  isSeatLocked,
   onAction,
   onSwitchToActive,
   onOpenManage,
@@ -171,6 +177,7 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
   if (!isMyTurn && activePlayer) {
     const activeTile = BOARD_TILE_MAP[activePlayer.position];
     const isSpectator = !isDemo && !viewingPlayer;
+    const canQuickSwitch = isDemo && !isSeatLocked;
 
     return (
       <div className="animate-card-reveal mx-auto w-full max-w-md rounded-2xl border border-amber-500/35 bg-gradient-to-br from-[#1d2536] to-[#131b2b] p-3.5 shadow-lg">
@@ -203,7 +210,7 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
         </div>
 
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          {isDemo && (
+          {canQuickSwitch && (
             <button
               type="button"
               id="card-switch-player-btn"
@@ -222,7 +229,7 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
               className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#25D366] px-3 py-2 text-xs font-extrabold text-slate-950 shadow-sm transition hover:brightness-110"
             >
               <MessageCircle className="h-3.5 w-3.5" />
-              Nudge {activePlayer.name} on WhatsApp
+              WhatsApp {activePlayer.name}
             </a>
           )}
 
@@ -233,7 +240,28 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
           >
             <BellRing className="h-3.5 w-3.5 text-amber-400" /> Push Ping
           </button>
+
+          {!isSpectator && (
+            <button
+              type="button"
+              onClick={onOpenTrade}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-bold text-slate-200 transition hover:bg-slate-700"
+            >
+              <Handshake className="h-3.5 w-3.5 text-teal-400" /> Trade
+            </button>
+          )}
         </div>
+
+        {/* Collapsible Tube preview of YOUR next stops so waiting players stay engaged */}
+        {viewingPlayer && !viewingPlayer.isBankrupt && (
+          <NextStopsPreview
+            state={state}
+            rules={rules}
+            playerId={viewingPlayerId}
+            defaultExpanded={false}
+            onInspectTile={onInspectTile}
+          />
+        )}
       </div>
     );
   }
@@ -252,6 +280,7 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
       ? group.tileIds.filter((id) => state.properties[id]?.ownerId === viewingPlayerId).length
       : 0;
     const totalInGroup = group?.tileIds.length ?? 0;
+    const wouldCompleteSet = group !== null && totalInGroup > 0 && ownedInGroup === totalInGroup - 1;
 
     return (
       <div className="animate-card-reveal mx-auto w-full max-w-md overflow-hidden rounded-2xl border-2 border-emerald-400/80 bg-[#f9faf7] text-slate-900 shadow-[0_16px_40px_-10px_rgba(16,185,129,0.45)]">
@@ -272,6 +301,13 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
         </div>
 
         <div className="p-4">
+          {wouldCompleteSet && (
+            <div className="mb-2.5 flex items-center justify-center gap-1.5 rounded-xl border border-amber-400/70 bg-gradient-to-r from-amber-50 via-yellow-50 to-emerald-50 px-3 py-1.5 text-xs font-extrabold text-amber-900">
+              <Sparkles className="h-3.5 w-3.5 text-amber-600" />
+              Buying this completes your {group?.label} set!
+            </div>
+          )}
+
           <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
             <div>
               <span className="text-[10px] font-bold tracking-wider text-slate-500 uppercase">
@@ -433,32 +469,45 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
             </div>
           </div>
 
-          <div className="mt-3.5 flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => onAction({ type: 'ROLL_DICE', playerId: viewingPlayerId })}
-              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
-            >
-              <Dice5 className="h-4 w-4" /> Roll for Doubles
-            </button>
-            <button
-              type="button"
-              disabled={viewingPlayer.cash < 50}
-              onClick={() => onAction({ type: 'PAY_JAIL_FINE', playerId: viewingPlayerId })}
-              className="rounded-xl bg-amber-400 px-3.5 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-amber-300 disabled:opacity-40"
-            >
-              Pay £50
-            </button>
-            {viewingPlayer.getOutOfJailCards > 0 && (
+          {isRolling ? (
+            <div className="mt-3.5 flex flex-col items-center gap-2 rounded-xl border border-orange-400/40 bg-slate-950/75 py-4">
+              <div className="flex items-center gap-4">
+                <TactileDie value={state.lastDice?.die1 ?? 4} rolling size="lg" seedOffset={2} />
+                <TactileDie value={state.lastDice?.die2 ?? 4} rolling size="lg" seedOffset={5} />
+              </div>
+              <span className="animate-pulse text-xs font-extrabold tracking-wide text-orange-300">
+                Rolling for doubles…
+              </span>
+            </div>
+          ) : (
+            <div className="mt-3.5 flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => onAction({ type: 'USE_JAIL_CARD', playerId: viewingPlayerId })}
-                className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/50 bg-emerald-500/15 px-3 py-2.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
+                disabled={isRolling}
+                onClick={() => onAction({ type: 'ROLL_DICE', playerId: viewingPlayerId })}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
               >
-                <KeyRound className="h-3.5 w-3.5" /> Use Card
+                <Dice5 className="h-4 w-4" /> Roll for Doubles
               </button>
-            )}
-          </div>
+              <button
+                type="button"
+                disabled={viewingPlayer.cash < 50}
+                onClick={() => onAction({ type: 'PAY_JAIL_FINE', playerId: viewingPlayerId })}
+                className="rounded-xl bg-amber-400 px-3.5 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-amber-300 disabled:opacity-40"
+              >
+                Pay £50
+              </button>
+              {viewingPlayer.getOutOfJailCards > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onAction({ type: 'USE_JAIL_CARD', playerId: viewingPlayerId })}
+                  className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/50 bg-emerald-500/15 px-3 py-2.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
+                >
+                  <KeyRound className="h-3.5 w-3.5" /> Use Card
+                </button>
+              )}
+            </div>
+          )}
         </div>
       );
     }
@@ -495,17 +544,47 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          id="card-roll-dice-btn"
-          onClick={() => onAction({ type: 'ROLL_DICE', playerId: viewingPlayerId })}
-          className={`mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 px-5 py-3 text-sm font-extrabold text-slate-950 shadow-lg transition hover:brightness-110 active:scale-[0.98] ${
-            isRolling ? 'animate-pulse' : ''
-          }`}
-        >
-          <Dice5 className="h-5 w-5" />
-          {state.extraRollEarned ? 'ROLL DOUBLES AGAIN' : 'ROLL DICE'}
-        </button>
+        {/* High-tension warning on 2 consecutive doubles */}
+        {viewingPlayer.consecutiveDoubles === 2 && (
+          <div className="mt-2.5 flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-[11px] font-bold text-amber-200">
+            <Zap className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span>2nd consecutive double — one more double sends you straight to Jail!</span>
+          </div>
+        )}
+
+        {/* Inline Live 3D Roll Theatre OR Pre-Roll Tube Preview + CTA */}
+        {isRolling ? (
+          <div className="mt-3.5 flex flex-col items-center gap-2.5 rounded-xl border border-emerald-400/40 bg-slate-950/80 py-5 shadow-inner">
+            <div className="flex items-center gap-4">
+              <TactileDie value={state.lastDice?.die1 ?? 6} rolling size="lg" seedOffset={1} />
+              <TactileDie value={state.lastDice?.die2 ?? 5} rolling size="lg" seedOffset={4} />
+            </div>
+            <span className="animate-pulse text-xs font-extrabold tracking-wide text-emerald-300">
+              Rolling across London…
+            </span>
+          </div>
+        ) : (
+          <>
+            <NextStopsPreview
+              state={state}
+              rules={rules}
+              playerId={viewingPlayerId}
+              defaultExpanded
+              onInspectTile={onInspectTile}
+            />
+
+            <button
+              type="button"
+              id="card-roll-dice-btn"
+              disabled={isRolling}
+              onClick={() => onAction({ type: 'ROLL_DICE', playerId: viewingPlayerId })}
+              className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 px-5 py-3 text-sm font-extrabold text-slate-950 shadow-lg transition hover:brightness-110 active:scale-[0.98] disabled:opacity-50"
+            >
+              <Dice5 className="h-5 w-5" />
+              {state.extraRollEarned ? 'ROLL DOUBLES AGAIN' : 'ROLL DICE'}
+            </button>
+          </>
+        )}
       </div>
     );
   }

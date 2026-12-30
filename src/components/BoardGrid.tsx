@@ -24,6 +24,8 @@ interface BoardGridProps {
   viewingPlayerId: string;
   selectedTileId: number | null;
   isRolling: boolean;
+  showTerritoryWash?: boolean;
+  highlightOwnerId?: string | null;
   onSelectTile: (tileId: number) => void;
   onAction: (action: MonopolyAction) => void;
   onOpenManage: () => void;
@@ -35,6 +37,8 @@ export const BoardGrid: React.FC<BoardGridProps> = ({
   viewingPlayerId,
   selectedTileId,
   isRolling,
+  showTerritoryWash = false,
+  highlightOwnerId = null,
   onSelectTile,
   onAction,
   onOpenManage,
@@ -90,6 +94,9 @@ export const BoardGrid: React.FC<BoardGridProps> = ({
           {LONDON_BOARD_TILES.map((tile) => {
             const prop = state.properties[tile.id];
             const owner = prop?.ownerId ? playersById[prop.ownerId] : undefined;
+            const isDimmed = Boolean(
+              showTerritoryWash && highlightOwnerId && owner?.id !== highlightOwnerId
+            );
             return (
               <BoardTile
                 key={tile.id}
@@ -99,6 +106,11 @@ export const BoardGrid: React.FC<BoardGridProps> = ({
                 playersHere={playersByTile[tile.id] ?? []}
                 isActivePlayerTile={activePlayer?.position === tile.id && !activePlayer.isBankrupt}
                 isSelected={selectedTileId === tile.id}
+                showTerritoryWash={showTerritoryWash}
+                isHighlightedOwner={Boolean(
+                  showTerritoryWash && highlightOwnerId && owner?.id === highlightOwnerId
+                )}
+                isDimmed={isDimmed}
                 onSelect={onSelectTile}
               />
             );

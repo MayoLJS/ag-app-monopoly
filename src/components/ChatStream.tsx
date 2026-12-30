@@ -31,6 +31,8 @@ interface ChatStreamProps {
   isDemo: boolean;
   whatsappNudgeUrl: string | null;
   isRolling: boolean;
+  isSeatLocked: boolean;
+  freshEventIds: Set<string>;
   onAction: (action: MonopolyAction) => { ok: boolean; error?: string };
   onToggleReaction: (targetKind: 'event' | 'chat', itemId: string, emoji: string) => void;
   onSwitchToActive: (playerId: string) => void;
@@ -50,6 +52,8 @@ export const ChatStream: React.FC<ChatStreamProps> = ({
   isDemo,
   whatsappNudgeUrl,
   isRolling,
+  isSeatLocked,
+  freshEventIds,
   onAction,
   onToggleReaction,
   onSwitchToActive,
@@ -99,7 +103,7 @@ export const ChatStream: React.FC<ChatStreamProps> = ({
       block: 'end',
     });
     hasScrolledInitially.current = true;
-  }, [timeline.length, state.turn.phase, state.turn.activePlayerId]);
+  }, [timeline.length, state.turn.phase, state.turn.activePlayerId, isRolling]);
 
   return (
     <div
@@ -132,6 +136,7 @@ export const ChatStream: React.FC<ChatStreamProps> = ({
                   event={item.event}
                   state={state}
                   viewingPlayerId={viewingPlayerId}
+                  isFresh={freshEventIds.has(item.event.id)}
                   onInspectTile={onInspectTile}
                   onAction={onAction}
                   onCounterTrade={onCounterTrade}
@@ -210,6 +215,7 @@ export const ChatStream: React.FC<ChatStreamProps> = ({
             isDemo={isDemo}
             whatsappNudgeUrl={whatsappNudgeUrl}
             isRolling={isRolling}
+            isSeatLocked={isSeatLocked}
             onAction={onAction}
             onSwitchToActive={onSwitchToActive}
             onOpenManage={onOpenManage}

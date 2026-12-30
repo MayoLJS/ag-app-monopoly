@@ -19,6 +19,13 @@ export interface CloudRoomFetchResult {
   driver?: string;
 }
 
+export interface CloudPushResult {
+  room: MonopolyRoom;
+  driver?: string;
+  conflict?: boolean;
+  merged?: boolean;
+}
+
 export interface CloudMutationResponse {
   room?: MonopolyRoom;
   pushSent?: number;
@@ -27,11 +34,6 @@ export interface CloudMutationResponse {
   httpStatus?: number;
 }
 
-/**
- * Hybrid persistence service backed by localStorage for instant caching
- * plus authenticated /api/rooms serverless endpoints (Vercel Private Blob / Upstash Redis)
- * enforcing server-side turn locks and Web Push notifications.
- */
 export interface RoomStorageService {
   readonly driverName: string;
   listRooms(): MonopolyRoom[];
@@ -42,7 +44,10 @@ export interface RoomStorageService {
   importRoomJson(json: string): MonopolyRoom;
   fetchCloudRooms(): Promise<CloudRoomsResponse | null>;
   fetchCloudRoom(code: string, since?: string): Promise<CloudRoomFetchResult | null>;
-  pushCloudRoom(room: MonopolyRoom): Promise<{ room: MonopolyRoom; driver?: string } | null>;
+  pushCloudRoom(
+    room: MonopolyRoom,
+    options?: { expectedVersion?: number; kind?: 'game' | 'social' }
+  ): Promise<CloudPushResult | null>;
   createCloudLobby(
     name: string,
     rules: MonopolyHouseRules
@@ -158,17 +163,34 @@ class HybridRoomStorageService implements RoomStorageService {
   }
 
   async pushCloudRoom(
-    room: MonopolyRoom
-  ): Promise<{ room: MonopolyRoom; driver?: string } | null> {
+    room: MonopolyRoom,
+    options?: { expectedVersion?: number; kind?: 'game' | 'social' }
+  ): Promise<CloudPushResult | null> {
     const cleanCode = encodeURIComponent(room.code.trim().toUpperCase());
-    const res = await safeJsonFetch<{ room: MonopolyRoom; driver?: string }>(
-      `/api/rooms/${cleanCode}`,
-      {
+    try {
+      const res = await fetch(`/api/rooms/${cleanCode}`, {
         method: 'PUT',
-        body: JSON.stringify({ room }),
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({
+          room,
+          expectedVersion: options?.expectedVersion,
+          kind: options?.kind ?? 'game',
+        }),
+      });
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) return null;
+
+      if (res.status === 409) {
+        const body = (await res.json()) as CloudPushResult;
+        return body?.room ? { ...body, conflict: true } : null;
       }
-    );
-    return res?.ok ? res.data : null;
+
+      if (!res.ok) return null;
+      return (await res.json()) as CloudPushResult;
+    } catch {
+      return null;
+    }
   }
 
   async createCloudLobby(

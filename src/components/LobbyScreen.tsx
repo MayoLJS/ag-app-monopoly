@@ -252,6 +252,14 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                           ) : (
                             <span>
                               Day {room.state.turn.dayNumber} • Turn {room.state.turn.turnNumber}
+                              {room.rules.maxTurns && room.rules.maxTurns > 0
+                                ? `/${room.rules.maxTurns}`
+                                : ''}
+                            </span>
+                          )}
+                          {room.rules.expressStart && (
+                            <span className="rounded bg-amber-400/15 px-1.5 py-0.2 text-[10px] font-bold text-amber-300">
+                              ⚡ Express
                             </span>
                           )}
                           <span>•</span>
@@ -366,15 +374,60 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
 
             {/* House Rules Config */}
             <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/50 p-4">
-              <div className="flex items-center gap-2">
-                <Settings2 className="h-4 w-4 text-emerald-400" />
-                <h3 className="text-xs font-bold tracking-wider text-slate-200 uppercase">
-                  House Rules
-                </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Settings2 className="h-4 w-4 text-emerald-400" />
+                  <h3 className="text-xs font-bold tracking-wider text-slate-200 uppercase">
+                    House Rules
+                  </h3>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRules({
+                        ...DEFAULT_MONOPOLY_RULES,
+                        turnTimerHours: rules.turnTimerHours,
+                      })
+                    }
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                      !rules.expressStart && !(rules.maxTurns && rules.maxTurns > 0)
+                        ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/50'
+                        : 'bg-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Classic
+                  </button>
+                  <button
+                    type="button"
+                    id="preset-express-match-btn"
+                    onClick={() =>
+                      setRules({
+                        ...rules,
+                        expressStart: true,
+                        maxTurns: 25,
+                        auctionsEnabled: true,
+                        freeParkingJackpot: true,
+                      })
+                    }
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                      rules.expressStart && (rules.maxTurns ?? 0) > 0
+                        ? 'bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/60'
+                        : 'bg-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    ⚡ Express Match
+                  </button>
+                </div>
               </div>
 
               <div className="grid gap-2.5 sm:grid-cols-2">
                 {[
+                  {
+                    key: 'expressStart' as const,
+                    title: '⚡ Express Start (2 Starter Deeds)',
+                    desc: 'Deal 2 random London streets to each player so trading starts on Turn 1',
+                  },
                   {
                     key: 'freeParkingJackpot' as const,
                     title: 'Free Parking Jackpot',
@@ -406,12 +459,38 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                     </div>
                     <input
                       type="checkbox"
-                      checked={rules[rule.key]}
-                      onChange={(e) => setRules({ ...rules, [rule.key]: e.target.checked })}
+                      checked={Boolean(rules[rule.key])}
+                      onChange={(e) =>
+                        setRules({ ...rules, [rule.key]: e.target.checked })
+                      }
                       className="mt-0.5 h-4 w-4 accent-emerald-500"
                     />
                   </label>
                 ))}
+              </div>
+
+              {/* Victory / Turn Limit */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+                  <Crown className="h-3.5 w-3.5 text-emerald-400" />
+                  Victory Condition (Turn Limit)
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {([0, 25, 40] as const).map((limit) => (
+                    <button
+                      key={limit}
+                      type="button"
+                      onClick={() => setRules({ ...rules, maxTurns: limit })}
+                      className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                        (rules.maxTurns ?? 0) === limit
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      {limit === 0 ? 'Classic' : `${limit} Turns`}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

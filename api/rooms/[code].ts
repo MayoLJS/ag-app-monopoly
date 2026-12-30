@@ -92,7 +92,6 @@ export async function POST(request: Request): Promise<Response> {
     const sessionProfileId = extractSessionProfileId(request);
     const isDemo = Boolean(room.isDemo);
 
-    // Non-demo rooms strictly require a signed-in family profile!
     if (!isDemo && !sessionProfileId) {
       return json({ error: 'Please sign in with your family profile first.' }, 401);
     }
@@ -113,27 +112,22 @@ export async function POST(request: Request): Promise<Response> {
       if (!profile) return json({ error: 'Sign in to join this room.' }, 401);
       const currentPlayers = room.lobbyPlayers ?? [];
 
-      // Already joined? Return room cleanly
-      if (
-        room.status === 'waiting' &&
-        currentPlayers.some((p) => p.id === profile.id)
-      ) {
+      if (room.status === 'waiting' && currentPlayers.some((p) => p.id === profile.id)) {
         return json({ room, driver: getActiveDriver() });
       }
-      if (
-        room.status !== 'waiting' &&
-        state.players.some((p) => p.id === profile.id)
-      ) {
+      if (room.status !== 'waiting' && state.players.some((p) => p.id === profile.id)) {
         return json({ room, driver: getActiveDriver() });
       }
       if (room.status !== 'waiting') {
-        return json({ error: 'This game has already started. You can spectate or start a new room!' }, 409);
+        return json(
+          { error: 'This game has already started. You can spectate or start a new room!' },
+          409
+        );
       }
       if (currentPlayers.length >= 6) {
         return json({ error: 'This room already has the maximum of 6 players.' }, 409);
       }
 
-      // Pick player's preferred token, or an unused one if already taken in this room
       const takenTokens = new Set(currentPlayers.map((p) => p.token));
       const token = takenTokens.has(profile.token)
         ? PLAYER_TOKENS.find((t) => !takenTokens.has(t.emoji))?.emoji ?? profile.token
@@ -166,8 +160,8 @@ export async function POST(request: Request): Promise<Response> {
         ].slice(0, 120),
       };
 
-      const saved = await writeRoom(updatedRoom);
-      return json({ room: saved, driver: getActiveDriver() });
+      const res = await writeRoom(updatedRoom);
+      return json({ room: res.room, driver: getActiveDriver() });
     }
 
     // 2. LEAVE WAITING ROOM
@@ -180,12 +174,12 @@ export async function POST(request: Request): Promise<Response> {
       const nextHostId =
         room.hostId === profile.id ? remaining[0]?.id ?? room.hostId : room.hostId;
 
-      const saved = await writeRoom({
+      const res = await writeRoom({
         ...room,
         hostId: nextHostId,
         lobbyPlayers: remaining,
       });
-      return json({ room: saved, driver: getActiveDriver() });
+      return json({ room: res.room, driver: getActiveDriver() });
     }
 
     // 3. START GAME (Host only)
@@ -207,7 +201,7 @@ export async function POST(request: Request): Promise<Response> {
         rules
       );
 
-      const saved = await writeRoom({
+      const res = await writeRoom({
         ...room,
         status: 'active',
         state: initialState,
@@ -225,7 +219,6 @@ export async function POST(request: Request): Promise<Response> {
         ],
       });
 
-      // Notify every joined player except the host that the game started!
       for (const p of lobbyPlayers) {
         if (p.id !== profile.id) {
           waitUntil(
@@ -239,7 +232,7 @@ export async function POST(request: Request): Promise<Response> {
         }
       }
 
-      return json({ room: saved, driver: getActiveDriver() });
+      return json({ room: res.room, driver: getActiveDriver() });
     }
 
     // 4. AUTHORITATIVE GAME ACTION (Strict turn/profile lock!)
@@ -258,7 +251,6 @@ export async function POST(request: Request): Promise<Response> {
         );
       }
 
-      // Ensure actor actually belongs to this room in non-demo games
       if (!isDemo && actorId && !state.players.some((p) => p.id === profile!.id)) {
         return json({ error: 'You are spectating this room and cannot make moves.' }, 403);
       }
@@ -273,14 +265,13 @@ export async function POST(request: Request): Promise<Response> {
       const nextStatus =
         result.state.turn.phase === 'GAME_OVER' ? 'finished' : room.status ?? 'active';
 
-      const saved = await writeRoom({
+      const writeRes = await writeRoom({
         ...room,
         status: nextStatus,
         state: result.state,
         activityLog: [...[...result.events].reverse(), ...activityLog].slice(0, 120),
       });
 
-      // Automatic Free PWA Web Push Notifications!
       if (!isDemo) {
         const nextActiveId = result.state.turn.activePlayerId;
         if (nextActiveId && nextActiveId !== prevActiveId && nextActiveId !== profile!.id) {
@@ -325,7 +316,7 @@ export async function POST(request: Request): Promise<Response> {
         }
       }
 
-      return json({ room: saved, driver: getActiveDriver() });
+      return json({ room: writeRes.room, driver: getActiveDriver() });
     }
 
     // 5. FAMILY CHAT MESSAGE
@@ -346,11 +337,14 @@ export async function POST(request: Request): Promise<Response> {
         timestamp: now,
       };
 
-      const saved = await writeRoom({
-        ...room,
-        chatMessages: [...chatMessages, msg].slice(-100),
-      });
-      return json({ room: saved, driver: getActiveDriver() });
+      const res = await writeRoom(
+        {
+          ...room,
+          chatMessages: [...chatMessages, msg].slice(-100),
+        },
+        { kind: 'social' }
+      );
+      return json({ room: res.room, driver: getActiveDriver() });
     }
 
     // 6. EMOJI REACTION
@@ -374,22 +368,25 @@ export async function POST(request: Request): Promise<Response> {
         return next;
       };
 
-      const saved = await writeRoom({
-        ...room,
-        activityLog:
-          targetKind === 'event'
-            ? activityLog.map((e) =>
-                e.id === itemId ? { ...e, reactions: updateMap(e.reactions) } : e
-              )
-            : activityLog,
-        chatMessages:
-          targetKind === 'chat'
-            ? chatMessages.map((m) =>
-                m.id === itemId ? { ...m, reactions: updateMap(m.reactions) } : m
-              )
-            : chatMessages,
-      });
-      return json({ room: saved, driver: getActiveDriver() });
+      const res = await writeRoom(
+        {
+          ...room,
+          activityLog:
+            targetKind === 'event'
+              ? activityLog.map((e) =>
+                  e.id === itemId ? { ...e, reactions: updateMap(e.reactions) } : e
+                )
+              : activityLog,
+          chatMessages:
+            targetKind === 'chat'
+              ? chatMessages.map((m) =>
+                  m.id === itemId ? { ...m, reactions: updateMap(m.reactions) } : m
+                )
+              : chatMessages,
+        },
+        { kind: 'social' }
+      );
+      return json({ room: res.room, driver: getActiveDriver() });
     }
 
     // 7. IN-APP + PUSH NUDGE
@@ -418,11 +415,14 @@ export async function POST(request: Request): Promise<Response> {
         message: `${sender.name} nudged ${activePlayer.name}!`,
       };
 
-      const saved = await writeRoom({
-        ...room,
-        chatMessages: [...chatMessages, nudgeMsg].slice(-100),
-        activityLog: [nudgeEvt, ...activityLog].slice(0, 120),
-      });
+      const res = await writeRoom(
+        {
+          ...room,
+          chatMessages: [...chatMessages, nudgeMsg].slice(-100),
+          activityLog: [nudgeEvt, ...activityLog].slice(0, 120),
+        },
+        { kind: 'social' }
+      );
 
       let pushSent = 0;
       if (!isDemo && activePlayer.id !== sender.id) {
@@ -435,7 +435,7 @@ export async function POST(request: Request): Promise<Response> {
         pushSent = pushResult.sent;
       }
 
-      return json({ room: saved, pushSent, driver: getActiveDriver() });
+      return json({ room: res.room, pushSent, driver: getActiveDriver() });
     }
 
     return json({ error: 'Unsupported room action.' }, 400);
@@ -451,19 +451,42 @@ export async function PUT(request: Request): Promise<Response> {
     if (!code) return json({ error: 'Room code is required' }, 400);
 
     const existing = await readRoom(code);
-    // Block raw PUT overwrites on real non-demo family rooms so turn locks cannot be bypassed!
     if (existing && !existing.isDemo) {
       return json({ error: 'Use authenticated room actions for live family games.' }, 403);
     }
 
-    const body = (await request.json()) as { room?: StoredRoom };
+    const body = (await request.json()) as {
+      room?: StoredRoom;
+      expectedVersion?: number;
+      kind?: 'game' | 'social';
+    };
     const room = body?.room;
     if (!room || !room.state) {
       return json({ error: 'Missing valid room payload' }, 400);
     }
 
-    const saved = await writeRoom({ ...room, code });
-    return json({ room: saved, driver: getActiveDriver() });
+    const result = await writeRoom(
+      { ...room, code },
+      { expectedVersion: body.expectedVersion, kind: body.kind ?? 'game' }
+    );
+
+    if (result.conflict) {
+      return json(
+        {
+          conflict: true,
+          room: result.room,
+          driver: getActiveDriver(),
+          error: 'Room was updated by another player. Latest state returned.',
+        },
+        409
+      );
+    }
+
+    return json({
+      room: result.room,
+      merged: result.merged,
+      driver: getActiveDriver(),
+    });
   } catch (error) {
     console.error('[PUT /api/rooms/[code]]', error);
     return json({ error: 'Failed to save room' }, 500);
