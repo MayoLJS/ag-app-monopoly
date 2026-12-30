@@ -1,4 +1,4 @@
-import { getActiveDriver, readRoom, writeRoom, type StoredRoom } from '../_lib/store';
+import { getActiveDriver, readRoom, writeRoom, type StoredRoom } from '../_lib/store.js';
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
