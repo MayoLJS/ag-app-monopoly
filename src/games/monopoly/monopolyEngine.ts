@@ -30,6 +30,8 @@ export const DEFAULT_MONOPOLY_RULES: MonopolyHouseRules = {
   auctionsEnabled: false,
   turnTimerHours: 24,
   evenBuildingRule: true,
+  expressStart: false,
+  maxTurns: 0,
 };
 
 const STARTING_CASH = 1500;
@@ -848,6 +850,36 @@ export function createInitialMonopolyState(
     }
   }
 
+  // Express Start: deal 2 random London streets/stations per player without giving an instant full set
+  const expressSummaryParts: string[] = [];
+  if (rules.expressStart) {
+    const candidateTiles = LONDON_BOARD_TILES.filter(
+      (t) => t.kind === 'property' || t.kind === 'station'
+    );
+    const shuffledTileIds = shuffleIds(candidateTiles.map((t) => String(t.id))).map(Number);
+
+    for (const player of monoPlayers) {
+      const dealtIds: number[] = [];
+      const usedGroups = new Set<string>();
+
+      for (let i = 0; i < shuffledTileIds.length && dealtIds.length < 2; i += 1) {
+        const tid = shuffledTileIds[i];
+        const tile = BOARD_TILE_MAP[tid];
+        if (!tile || properties[tid]?.ownerId) continue;
+        if (tile.group && usedGroups.has(tile.group)) continue;
+
+        properties[tid] = { ownerId: player.id, houses: 0, isMortgaged: false };
+        dealtIds.push(tid);
+        if (tile.group) usedGroups.add(tile.group);
+      }
+
+      if (dealtIds.length > 0) {
+        const names = dealtIds.map((id) => BOARD_TILE_MAP[id]?.shortName ?? '').join(' & ');
+        expressSummaryParts.push(`${player.token} ${player.name}: ${names}`);
+      }
+    }
+  }
+
   const firstPlayer = monoPlayers[0];
   const state: MonopolyGameState = {
     players: monoPlayers,
@@ -873,14 +905,25 @@ export function createInitialMonopolyState(
     winnerId: null,
   };
 
+  const turnCapNote =
+    rules.maxTurns && rules.maxTurns > 0 ? ` (${rules.maxTurns}-turn Timed Tycoon)` : '';
   const initialEvents: ActivityEvent[] = [
     makeEvent(
       'system',
-      `New London game started with ${monoPlayers.map((p) => p.name).join(', ')}. ${
+      `New London game started${turnCapNote} with ${monoPlayers.map((p) => p.name).join(', ')}. ${
         firstPlayer?.name ?? 'Player 1'
       } rolls first!`
     ),
   ];
+
+  if (expressSummaryParts.length > 0) {
+    initialEvents.unshift(
+      makeEvent(
+        'system',
+        `⚡ Express Start dealt 2 London deeds each — ${expressSummaryParts.join(' • ')}`
+      )
+    );
+  }
 
   return { state, initialEvents };
 }
@@ -1733,6 +1776,28 @@ export function reduceMonopolyState(
       if (current) {
         current.consecutiveDoubles = 0;
         current.lastActiveAt = now;
+      }
+
+      // Timed Tycoon victory: crown highest net worth once the final turn completes
+      if (rules.maxTurns && rules.maxTurns > 0 && state.turn.turnNumber >= rules.maxTurns) {
+        const ranked = state.players
+          .filter((p) => !p.isBankrupt)
+          .map((p) => ({ player: p, netWorth: getPlayerNetWorth(state, p.id) }))
+          .sort((a, b) => b.netWorth - a.netWorth);
+        const champ = ranked[0];
+        state.extraRollEarned = false;
+        state.lastDrawnCard = null;
+        state.winnerId = champ?.player.id ?? null;
+        state.turn.phase = 'GAME_OVER';
+        events.push(
+          makeEvent(
+            'system',
+            `🏆 Turn ${rules.maxTurns} reached! ${champ?.player.token ?? ''} ${
+              champ?.player.name ?? 'Top Tycoon'
+            } wins Timed Tycoon with £${champ?.netWorth ?? 0} net worth!`
+          )
+        );
+        return { state, events };
       }
 
       const nextPlayerId = getNextActivePlayerId(state, action.playerId);

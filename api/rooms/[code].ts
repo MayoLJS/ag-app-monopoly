@@ -43,14 +43,34 @@ export async function PUT(request: Request): Promise<Response> {
     const code = extractCode(request);
     if (!code) return json({ error: 'Room code is required' }, 400);
 
-    const body = (await request.json()) as { room?: StoredRoom };
+    const body = (await request.json()) as {
+      room?: StoredRoom;
+      expectedVersion?: number;
+      kind?: 'game' | 'social';
+    };
     const room = body?.room;
     if (!room || !room.state) {
       return json({ error: 'Missing valid room payload' }, 400);
     }
 
-    const saved = await writeRoom({ ...room, code });
-    return json({ room: saved, driver: getActiveDriver() });
+    const result = await writeRoom(
+      { ...room, code },
+      { expectedVersion: body.expectedVersion, kind: body.kind ?? 'game' }
+    );
+
+    if (result.conflict) {
+      return json(
+        {
+          conflict: true,
+          room: result.room,
+          driver: getActiveDriver(),
+          error: 'Room was updated by another player.',
+        },
+        409
+      );
+    }
+
+    return json({ room: result.room, merged: result.merged, driver: getActiveDriver() });
   } catch (error) {
     console.error('[PUT /api/rooms/[code]]', error);
     return json({ error: 'Failed to save room' }, 500);

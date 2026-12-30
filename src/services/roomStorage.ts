@@ -14,6 +14,13 @@ export interface CloudRoomFetchResult {
   driver?: string;
 }
 
+export interface CloudPushResult {
+  room: MonopolyRoom;
+  driver?: string;
+  conflict?: boolean;
+  merged?: boolean;
+}
+
 /**
  * Clean persistence interface backed by localStorage for instant optimistic
  * updates plus /api/rooms serverless sync (Vercel Private Blob / Upstash Redis)
@@ -29,7 +36,10 @@ export interface RoomStorageService {
   importRoomJson(json: string): MonopolyRoom;
   fetchCloudRooms(): Promise<CloudRoomsResponse | null>;
   fetchCloudRoom(code: string, since?: string): Promise<CloudRoomFetchResult | null>;
-  pushCloudRoom(room: MonopolyRoom): Promise<{ room: MonopolyRoom; driver?: string } | null>;
+  pushCloudRoom(
+    room: MonopolyRoom,
+    options?: { expectedVersion?: number; kind?: 'game' | 'social' }
+  ): Promise<CloudPushResult | null>;
 }
 
 const STORAGE_KEY = 'family-tycoon:rooms:v1';
@@ -119,13 +129,33 @@ class HybridRoomStorageService implements RoomStorageService {
   }
 
   async pushCloudRoom(
-    room: MonopolyRoom
-  ): Promise<{ room: MonopolyRoom; driver?: string } | null> {
+    room: MonopolyRoom,
+    options?: { expectedVersion?: number; kind?: 'game' | 'social' }
+  ): Promise<CloudPushResult | null> {
     const cleanCode = encodeURIComponent(room.code.trim().toUpperCase());
-    return safeJsonFetch<{ room: MonopolyRoom; driver?: string }>(`/api/rooms/${cleanCode}`, {
-      method: 'PUT',
-      body: JSON.stringify({ room }),
-    });
+    try {
+      const res = await fetch(`/api/rooms/${cleanCode}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          room,
+          expectedVersion: options?.expectedVersion,
+          kind: options?.kind ?? 'game',
+        }),
+      });
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) return null;
+
+      if (res.status === 409) {
+        const body = (await res.json()) as CloudPushResult;
+        return body?.room ? { ...body, conflict: true } : null;
+      }
+
+      if (!res.ok) return null;
+      return (await res.json()) as CloudPushResult;
+    } catch {
+      return null;
+    }
   }
 }
 

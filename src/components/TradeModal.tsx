@@ -1,14 +1,21 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   Check,
   Handshake,
   KeyRound,
   RefreshCw,
+  Scale,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { BOARD_TILE_MAP, COLOR_GROUP_META } from '../games/monopoly/boardData';
 import { getOwnedTileIds, hasHousesInGroup } from '../games/monopoly/monopolyEngine';
+import {
+  evaluateTradeFairness,
+  findSmartTradeSuggestions,
+  type SmartTradeSuggestion,
+} from '../games/monopoly/tradeIntelligence';
 import type { MonopolyAction, MonopolyGameState, TradeOffer } from '../games/monopoly/types';
 import { formatCurrency, formatRelativeTime } from '../utils/formatters';
 
@@ -73,11 +80,43 @@ export const TradeModal: React.FC<TradeModalProps> = ({
     initialCounterTrade?.id
   );
 
-  if (!isOpen || !viewingPlayer) return null;
+  const smartSuggestions = useMemo(
+    () => findSmartTradeSuggestions(state, viewingPlayerId),
+    [state, viewingPlayerId]
+  );
 
   const targetPlayer = otherPlayers.find((p) => p.id === targetId) ?? otherPlayers[0];
+
+  const draftFairness = targetPlayer
+    ? evaluateTradeFairness(state, {
+        fromPlayerId: viewingPlayerId,
+        toPlayerId: targetPlayer.id,
+        offerTileIds,
+        offerCash,
+        offerJailCards,
+        requestTileIds,
+        requestCash,
+        requestJailCards,
+      })
+    : null;
+
+  if (!isOpen || !viewingPlayer) return null;
+
   const myTiles = getOwnedTileIds(state, viewingPlayerId);
   const theirTiles = targetPlayer ? getOwnedTileIds(state, targetPlayer.id) : [];
+
+  const applySuggestion = (s: SmartTradeSuggestion) => {
+    setTargetId(s.targetPlayerId);
+    setOfferTileIds(s.offerTileIds);
+    setOfferCash(s.offerCash);
+    setOfferJailCards(0);
+    setRequestTileIds(s.requestTileIds);
+    setRequestCash(s.requestCash);
+    setRequestJailCards(0);
+    setNote(s.note);
+    setReplacesTradeId(undefined);
+    setTab('compose');
+  };
 
   const toggleTile = (list: number[], setList: (v: number[]) => void, id: number) => {
     setList(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
@@ -364,6 +403,42 @@ export const TradeModal: React.FC<TradeModalProps> = ({
             </div>
           ) : (
             <form onSubmit={handlePropose} className="space-y-4">
+              {/* 1-Tap Smart Trade Suggestions */}
+              {smartSuggestions.length > 0 && !replacesTradeId && (
+                <div className="rounded-xl border border-amber-400/35 bg-gradient-to-br from-amber-500/10 via-slate-900/70 to-teal-500/10 p-3">
+                  <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-amber-300">
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Smart Deal Ideas (1-Tap Fill)
+                  </div>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                    {smartSuggestions.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => applySuggestion(s)}
+                        className="rounded-xl border border-slate-700/80 bg-slate-950/75 px-3 py-2 text-left transition hover:border-amber-400/70 hover:bg-slate-900"
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="truncate text-xs font-extrabold text-white">
+                            {s.headline}
+                          </span>
+                          <span
+                            className={`shrink-0 rounded-full px-1.5 py-0.2 text-[9px] font-extrabold uppercase ${
+                              s.kind === 'win_win'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-amber-400/20 text-amber-300'
+                            }`}
+                          >
+                            {s.kind === 'win_win' ? 'Win-Win' : 'Set Builder'}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 truncate text-[10px] text-slate-400">{s.subtitle}</p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Target player selector */}
               <div>
                 <label className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
@@ -539,6 +614,87 @@ export const TradeModal: React.FC<TradeModalProps> = ({
                       </label>
                     )}
                   </div>
+                </div>
+              )}
+
+              {/* Live Deal Fairness Meter */}
+              {draftFairness && targetPlayer && (
+                <div className="rounded-xl border border-slate-700/80 bg-slate-950/75 p-3">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-slate-200">
+                      <Scale className="h-3.5 w-3.5 text-teal-400" />
+                      Deal Fairness Meter
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                        draftFairness.fromGivesValue + draftFairness.toGivesValue === 0
+                          ? 'bg-slate-800 text-slate-400'
+                          : draftFairness.verdict === 'balanced'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : draftFairness.verdict === 'slight_edge'
+                          ? 'bg-amber-400/20 text-amber-300'
+                          : 'bg-rose-500/20 text-rose-300'
+                      }`}
+                    >
+                      {draftFairness.label}
+                    </span>
+                  </div>
+
+                  {draftFairness.fromGivesValue + draftFairness.toGivesValue > 0 && (
+                    <>
+                      <div className="relative mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                        <div className="absolute top-0 bottom-0 left-1/2 z-10 w-0.5 -translate-x-1/2 bg-white/50" />
+                        <div
+                          style={{ width: `${Math.max(6, Math.min(94, draftFairness.meterPercent))}%` }}
+                          className={`h-full rounded-full transition-all duration-200 ${
+                            draftFairness.verdict === 'balanced'
+                              ? 'bg-emerald-400'
+                              : draftFairness.verdict === 'slight_edge'
+                              ? 'bg-amber-400'
+                              : 'bg-rose-400'
+                          }`}
+                        />
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
+                        <span>
+                          Your package:{' '}
+                          <strong className="font-mono-num text-slate-200">
+                            ~{formatCurrency(draftFairness.fromGivesValue)}
+                          </strong>
+                        </span>
+                        <span>
+                          {targetPlayer.name}&apos;s package:{' '}
+                          <strong className="font-mono-num text-slate-200">
+                            ~{formatCurrency(draftFairness.toGivesValue)}
+                          </strong>
+                        </span>
+                      </div>
+                    </>
+                  )}
+
+                  {(draftFairness.completesForFrom.length > 0 ||
+                    draftFairness.completesForTo.length > 0) && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {draftFairness.completesForFrom.map((grp) => (
+                        <span
+                          key={`cf-${grp}`}
+                          className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300"
+                        >
+                          <Sparkles className="h-2.5 w-2.5" /> Completes your{' '}
+                          {COLOR_GROUP_META[grp].label} set!
+                        </span>
+                      ))}
+                      {draftFairness.completesForTo.map((grp) => (
+                        <span
+                          key={`ct-${grp}`}
+                          className="inline-flex items-center gap-1 rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] font-bold text-amber-300"
+                        >
+                          <Sparkles className="h-2.5 w-2.5" /> Completes {targetPlayer.name}&apos;s{' '}
+                          {COLOR_GROUP_META[grp].label} set
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 

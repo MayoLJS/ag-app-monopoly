@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellRing,
   Building2,
@@ -13,21 +13,42 @@ import {
   Send,
   Settings2,
   Share2,
+  Unlock,
   UserCheck,
   Users,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
+import { AnimatedCurrency } from './components/AnimatedCurrency';
 import { BoardMapModal } from './components/BoardMapModal';
+import { CatchUpDigest } from './components/CatchUpDigest';
 import { ChatStream } from './components/ChatStream';
 import { DeedModal } from './components/DeedModal';
 import { Leaderboard } from './components/Leaderboard';
 import { LobbyScreen } from './components/LobbyScreen';
 import { ManagePropertiesModal } from './components/ManagePropertiesModal';
+import { QuickBanterBar } from './components/QuickBanterBar';
 import { TradeModal } from './components/TradeModal';
 import { BOARD_TILE_MAP } from './games/monopoly/boardData';
 import type { MonopolyAction, TradeOffer } from './games/monopoly/types';
 import { useGameStore } from './store/gameStore';
+import type { ActivityEvent } from './types/core';
 import { formatCurrency } from './utils/formatters';
+import {
+  isSoundMuted,
+  playAuctionGavel,
+  playBuildHouse,
+  playBuyDeed,
+  playCardFlip,
+  playDiceLand,
+  playDiceShake,
+  playJailClang,
+  playReactionPop,
+  playRentPaid,
+  playTurnEnd,
+  setSoundMuted,
+} from './utils/soundEffects';
 
 export function App() {
   const {
@@ -35,6 +56,10 @@ export function App() {
     activeRoom,
     viewingPlayerId,
     setViewingPlayerId,
+    claimedPlayerId,
+    isSeatLocked,
+    claimSeat,
+    enablePassAndPlay,
     syncStatus,
     toast,
     showToast,
@@ -58,8 +83,93 @@ export function App() {
   const [tradeTargetId, setTradeTargetId] = useState<string | null>(null);
   const [counterTrade, setCounterTrade] = useState<TradeOffer | null>(null);
   const [showRulesPopover, setShowRulesPopover] = useState(false);
+  const [showSeatPopover, setShowSeatPopover] = useState(false);
   const [chatDraft, setChatDraft] = useState('');
   const [isRolling, setIsRolling] = useState(false);
+  const [soundMuted, setSoundMutedState] = useState<boolean>(() => isSoundMuted());
+  const [freshEventIds, setFreshEventIds] = useState<Set<string>>(() => new Set());
+  const rollTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rollTimeoutRef.current !== null) {
+        window.clearTimeout(rollTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  const handleToggleSound = useCallback(() => {
+    setSoundMutedState((prev) => {
+      const next = !prev;
+      setSoundMuted(next);
+      if (!next) playReactionPop();
+      return next;
+    });
+  }, []);
+
+  const triggerEventsFeedback = useCallback((events?: ActivityEvent[]) => {
+    if (!events || events.length === 0) return;
+
+    const newIds = events.map((e) => e.id);
+    setFreshEventIds((prev) => {
+      const next = new Set(prev);
+      newIds.forEach((id) => next.add(id));
+      return next;
+    });
+
+    window.setTimeout(() => {
+      setFreshEventIds((prev) => {
+        const next = new Set(prev);
+        newIds.forEach((id) => next.delete(id));
+        return next;
+      });
+    }, 2800);
+
+    // Play coordinated tabletop sounds for newly generated events
+    const rollEvt = events.find((e) => e.type === 'roll');
+    if (rollEvt) {
+      playDiceLand(Boolean(rollEvt.meta?.isDouble));
+    }
+
+    const followUpDelay = rollEvt ? 620 : 0;
+    const secondaryEvent = events.find(
+      (e) => e.type !== 'roll' && e.type !== 'system'
+    );
+
+    if (secondaryEvent) {
+      window.setTimeout(() => {
+        switch (secondaryEvent.type) {
+          case 'purchase':
+            playBuyDeed(Boolean(secondaryEvent.meta?.completedSet));
+            break;
+          case 'card':
+            playCardFlip();
+            break;
+          case 'rent':
+          case 'tax':
+            playRentPaid((secondaryEvent.amount ?? 0) >= 200);
+            break;
+          case 'build':
+            playBuildHouse(Number(secondaryEvent.meta?.houses ?? 0) >= 5);
+            break;
+          case 'jail':
+            playJailClang();
+            break;
+          case 'auction':
+            playAuctionGavel();
+            break;
+          case 'turn':
+            playTurnEnd();
+            break;
+          case 'trade':
+            playReactionPop();
+            break;
+          default:
+            break;
+        }
+      }, followUpDelay);
+    }
+  }, []);
 
   const pendingIncomingTradesCount = useMemo(() => {
     if (!activeRoom) return 0;
@@ -93,12 +203,25 @@ export function App() {
   const viewingPlayer = state.players.find((p) => p.id === viewingPlayerId) ?? state.players[0];
   const isMyTurn = viewingPlayerId === state.turn.activePlayerId && !viewingPlayer?.isBankrupt;
 
-  const handleAction = (action: MonopolyAction) => {
-    if (action.type === 'ROLL_DICE') {
+  const handleAction = (action: MonopolyAction): { ok: boolean; error?: string } => {
+    if (action.type === 'ROLL_DICE' && !action.forcedDice) {
+      if (isRolling) return { ok: true };
       setIsRolling(true);
-      window.setTimeout(() => setIsRolling(false), 520);
+      playDiceShake();
+
+      rollTimeoutRef.current = window.setTimeout(() => {
+        rollTimeoutRef.current = null;
+        setIsRolling(false);
+        const res = dispatchGameAction(action);
+        if (res.ok) triggerEventsFeedback(res.events);
+      }, 580);
+
+      return { ok: true };
     }
-    return dispatchGameAction(action);
+
+    const res = dispatchGameAction(action);
+    if (res.ok) triggerEventsFeedback(res.events);
+    return res;
   };
 
   const getRoomInviteUrl = () => {
@@ -123,6 +246,7 @@ export function App() {
     const inviteUrl = getRoomInviteUrl();
     const msg = `Hey ${activePlayer.name}! It's your turn in "${activeRoom.name}" (Room ${activeRoom.code}, Day ${state.turn.dayNumber} • Turn ${state.turn.turnNumber}). Roll here: ${inviteUrl} 🎲`;
     sendChatMessage(`🔔 Nudge for ${activePlayer.name}: Your turn is ready!`, true);
+    playReactionPop();
     try {
       await navigator.clipboard.writeText(msg);
       showToast(`Nudge sent in chat & copied link for ${activePlayer.name}!`, 'success');
@@ -153,7 +277,13 @@ export function App() {
     e.preventDefault();
     if (!chatDraft.trim()) return;
     sendChatMessage(chatDraft);
+    playReactionPop();
     setChatDraft('');
+  };
+
+  const handleToggleReaction = (targetKind: 'event' | 'chat', itemId: string, emoji: string) => {
+    playReactionPop();
+    toggleReaction(targetKind, itemId, emoji);
   };
 
   // Compact contextual CTA for the sticky Turn Action Bar above the chat composer
@@ -179,6 +309,19 @@ export function App() {
     }
 
     if (!isMyTurn && activePlayer) {
+      if (isSeatLocked) {
+        return (
+          <button
+            type="button"
+            id="primary-waiting-nudge-btn"
+            onClick={handleNudgeNextPlayer}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/45 bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/25"
+          >
+            <BellRing className="h-3.5 w-3.5 text-amber-400" />
+            <span>Waiting on {activePlayer.name}</span>
+          </button>
+        );
+      }
       return (
         <button
           type="button"
@@ -201,11 +344,14 @@ export function App() {
           <button
             type="button"
             id="primary-roll-dice-btn"
+            disabled={isRolling}
             onClick={() => handleAction({ type: 'ROLL_DICE', playerId: viewingPlayerId })}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 px-4 py-2 text-xs font-extrabold text-slate-950 shadow-[0_6px_20px_-6px_rgba(16,185,129,0.65)] transition hover:brightness-110 active:scale-[0.98]"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 px-4 py-2 text-xs font-extrabold text-slate-950 shadow-[0_6px_20px_-6px_rgba(16,185,129,0.65)] transition hover:brightness-110 active:scale-[0.98] disabled:opacity-60"
           >
-            <Dice5 className="h-4 w-4" />
-            {viewingPlayer?.inJail
+            <Dice5 className={`h-4 w-4 ${isRolling ? 'animate-spin' : ''}`} />
+            {isRolling
+              ? 'ROLLING…'
+              : viewingPlayer?.inJail
               ? 'ROLL DOUBLES'
               : state.extraRollEarned
               ? 'ROLL AGAIN'
@@ -293,7 +439,7 @@ export function App() {
                   type="button"
                   onClick={handleCopyInviteLink}
                   title="Copy shareable invite link"
-                  className="font-mono-num inline-flex shrink-0 items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold tracking-widest text-amber-300 transition hover:bg-slate-700"
+                  className="font-mono-num hidden shrink-0 items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold tracking-widest text-amber-300 transition hover:bg-slate-700 sm:inline-flex"
                 >
                   {activeRoom.code}
                   <Share2 className="h-2.5 w-2.5 text-slate-400" />
@@ -308,21 +454,36 @@ export function App() {
                   </span>
                 )}
               </div>
-              <p className="truncate text-[11px] text-slate-400">
-                <span className="font-mono-num text-slate-300">
-                  Day {state.turn.dayNumber} • Turn {state.turn.turnNumber}
+              <div className="flex items-center gap-1.5 truncate text-[11px] text-slate-400">
+                <span className="font-mono-num shrink-0 text-slate-300">
+                  D{state.turn.dayNumber} • T{state.turn.turnNumber}
                 </span>
+                <button
+                  type="button"
+                  onClick={handleCopyInviteLink}
+                  title="Copy shareable invite link"
+                  className="font-mono-num inline-flex shrink-0 items-center gap-0.5 rounded bg-slate-800/90 px-1 py-0.2 text-[9px] font-bold tracking-wider text-amber-300 sm:hidden"
+                >
+                  {activeRoom.code}
+                  <Share2 className="h-2 w-2 text-slate-400" />
+                </button>
                 {rules.freeParkingJackpot && (
-                  <span className="ml-2 hidden text-emerald-300 sm:inline">
-                    • Pot <strong className="font-mono-num">{formatCurrency(state.freeParkingPot)}</strong>
+                  <span className="ml-1 hidden text-emerald-300 sm:inline">
+                    • Pot{' '}
+                    <AnimatedCurrency
+                      value={state.freeParkingPot}
+                      className="font-extrabold text-emerald-300"
+                      showDelta
+                      deltaPosition="inline"
+                    />
                   </span>
                 )}
-              </p>
+              </div>
             </div>
           </div>
 
-          {/* Right: Turn Badge + Board Map CTA + Player Switcher + Utility */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          {/* Right: Turn Badge + Sound Toggle + Board Map CTA + Player Switcher + Utility */}
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
             {/* Turn Status Pill */}
             <div className="hidden md:block">
               {isMyTurn ? (
@@ -337,42 +498,188 @@ export function App() {
               )}
             </div>
 
-            {/* One-Tap Board Map Button */}
+            {/* Sound & Haptics Toggle (Mobile + Desktop) */}
+            <button
+              type="button"
+              id="header-sound-toggle-btn"
+              onClick={handleToggleSound}
+              title={soundMuted ? 'Unmute tabletop sound & haptics' : 'Mute tabletop sound & haptics'}
+              aria-label={soundMuted ? 'Unmute sound effects' : 'Mute sound effects'}
+              className={`rounded-xl border p-1.5 transition ${
+                soundMuted
+                  ? 'border-slate-700 bg-slate-900/80 text-slate-500 hover:text-slate-300'
+                  : 'border-slate-700 bg-slate-800/80 text-emerald-300 hover:border-emerald-500/50 hover:bg-slate-700'
+              }`}
+            >
+              {soundMuted ? <VolumeX className="h-3.5 w-3.5 sm:h-4 sm:w-4" /> : <Volume2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />}
+            </button>
+
+            {/* One-Tap On-Demand Board Map Button */}
             <button
               type="button"
               id="header-board-map-btn"
               onClick={() => setShowBoardMap(true)}
               aria-label="Open London Board Map"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-extrabold text-emerald-200 transition hover:bg-emerald-500/25"
+              className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-2 py-1.5 text-[11px] font-extrabold text-emerald-200 transition hover:bg-emerald-500/25 sm:gap-1.5 sm:px-2.5 sm:text-xs"
             >
               <Map className="h-3.5 w-3.5 text-emerald-400" />
               <span className="hidden sm:inline">Board Map</span>
               <span className="sm:hidden">Map</span>
             </button>
 
-            {/* Pass-and-Play / Switch User Selector */}
-            <div className="flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900/90 px-2 py-1.5">
-              <select
-                id="player-switcher-select"
-                aria-label="Switch active family member view"
-                value={viewingPlayerId}
-                onChange={(e) => setViewingPlayerId(e.target.value)}
-                className="bg-transparent text-xs font-bold text-white focus:outline-none"
+            {/* Claim Your Seat / Pass-and-Play Selector & Popover */}
+            <div className="relative">
+              <button
+                type="button"
+                id="header-seat-btn"
+                onClick={() => {
+                  setShowRulesPopover(false);
+                  setShowSeatPopover((v) => !v);
+                }}
+                aria-label="Seat and Pass-and-Play settings"
+                className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-[11px] font-extrabold transition sm:gap-1.5 sm:px-2.5 sm:text-xs ${
+                  isSeatLocked
+                    ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-100 hover:bg-emerald-500/25'
+                    : 'border-slate-700 bg-slate-900/90 text-white hover:border-slate-500'
+                }`}
               >
-                {state.players.map((p) => (
-                  <option key={p.id} value={p.id} className="bg-slate-900 text-white">
-                    {p.token} {p.name}
-                    {p.id === state.turn.activePlayerId ? ' ★' : ''}
-                  </option>
-                ))}
-              </select>
+                {isSeatLocked && (
+                  <Lock className="h-3 w-3 shrink-0 text-emerald-400" aria-hidden="true" />
+                )}
+                <span>{viewingPlayer?.token}</span>
+                <span className="max-w-[54px] truncate sm:max-w-[96px]">
+                  {viewingPlayer?.name}
+                </span>
+              </button>
+
+              {showSeatPopover && (
+                <div
+                  id="seat-mode-popover"
+                  className="animate-card-reveal absolute top-11 right-0 z-50 w-72 rounded-2xl border border-slate-700 bg-[#121c2e] p-3.5 text-xs shadow-2xl"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-extrabold text-white">Device Seat &amp; Mode</span>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                        isSeatLocked
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-amber-400/20 text-amber-300'
+                      }`}
+                    >
+                      {isSeatLocked ? (
+                        <>
+                          <Lock className="h-2.5 w-2.5" /> Seat Locked
+                        </>
+                      ) : (
+                        <>
+                          <Unlock className="h-2.5 w-2.5" /> Pass &amp; Play
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] leading-snug text-slate-400">
+                    {isSeatLocked
+                      ? `This device is locked to ${viewingPlayer?.name} so you can’t accidentally roll for someone else.`
+                      : 'Shared device mode — switch seats freely, or lock this phone to your seat.'}
+                  </p>
+
+                  <div className="mt-2.5 space-y-1.5">
+                    {state.players.map((p) => {
+                      const isCurrentView = p.id === viewingPlayerId;
+                      const isClaimed = p.id === claimedPlayerId;
+                      const isTurn = p.id === state.turn.activePlayerId && !p.isBankrupt;
+                      return (
+                        <div
+                          key={p.id}
+                          className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 ${
+                            isClaimed
+                              ? 'border-emerald-400/60 bg-emerald-500/15'
+                              : isCurrentView
+                              ? 'border-sky-400/50 bg-slate-800/80'
+                              : 'border-slate-800 bg-slate-900/70'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isSeatLocked) {
+                                claimSeat(p.id);
+                              } else {
+                                setViewingPlayerId(p.id);
+                              }
+                              setShowSeatPopover(false);
+                            }}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          >
+                            <span className="text-sm leading-none">{p.token}</span>
+                            <span className="truncate font-bold text-white">{p.name}</span>
+                            {isTurn && (
+                              <span className="rounded bg-amber-400/20 px-1 py-0.2 text-[9px] font-extrabold text-amber-300">
+                                Turn
+                              </span>
+                            )}
+                          </button>
+
+                          {isClaimed ? (
+                            <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-extrabold text-emerald-300">
+                              <Check className="h-3 w-3" /> Mine
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                claimSeat(p.id);
+                                setShowSeatPopover(false);
+                              }}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[10px] font-extrabold text-emerald-200 transition hover:bg-emerald-500/30"
+                            >
+                              <Lock className="h-2.5 w-2.5" /> Claim
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="mt-3 border-t border-slate-800 pt-2.5">
+                    {isSeatLocked ? (
+                      <button
+                        type="button"
+                        id="unlock-pass-and-play-btn"
+                        onClick={() => {
+                          enablePassAndPlay();
+                          setShowSeatPopover(false);
+                        }}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/10 py-2 text-[11px] font-extrabold text-amber-200 transition hover:bg-amber-500/20"
+                      >
+                        <Unlock className="h-3.5 w-3.5" /> Unlock Pass-and-Play Mode
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        id="lock-current-seat-btn"
+                        onClick={() => {
+                          if (viewingPlayer) claimSeat(viewingPlayer.id);
+                          setShowSeatPopover(false);
+                        }}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 py-2 text-[11px] font-extrabold text-slate-950 transition hover:bg-emerald-400"
+                      >
+                        <Lock className="h-3.5 w-3.5" /> Lock Device to {viewingPlayer?.name}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Desktop Utility Icons */}
             <div className="relative hidden items-center gap-1 sm:flex">
               <button
                 type="button"
-                onClick={() => setShowRulesPopover((v) => !v)}
+                onClick={() => {
+                  setShowSeatPopover(false);
+                  setShowRulesPopover((v) => !v);
+                }}
                 title="House Rules"
                 aria-label="View House Rules"
                 className="rounded-lg border border-slate-700/80 bg-slate-800/70 p-1.5 text-slate-300 transition hover:bg-slate-700 hover:text-white"
@@ -427,6 +734,18 @@ export function App() {
                       </strong>
                     </li>
                     <li className="flex justify-between">
+                      <span>Express Start</span>
+                      <strong className={rules.expressStart ? 'text-amber-300' : 'text-slate-500'}>
+                        {rules.expressStart ? 'ON (2 Deeds)' : 'OFF'}
+                      </strong>
+                    </li>
+                    <li className="flex justify-between">
+                      <span>Turn Limit</span>
+                      <strong className={rules.maxTurns ? 'text-amber-300' : 'text-slate-400'}>
+                        {rules.maxTurns && rules.maxTurns > 0 ? `${rules.maxTurns} Turns` : 'Classic'}
+                      </strong>
+                    </li>
+                    <li className="flex justify-between">
                       <span>Turn Timer</span>
                       <strong className="text-amber-300">
                         {rules.turnTimerHours === 0 ? 'None' : `${rules.turnTimerHours}h`}
@@ -470,7 +789,7 @@ export function App() {
               className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-extrabold text-emerald-300"
             >
               <span>🅿️</span>
-              <span className="font-mono-num">{formatCurrency(state.freeParkingPot)}</span>
+              <AnimatedCurrency value={state.freeParkingPot} showDelta={false} />
             </button>
           )}
 
@@ -481,7 +800,17 @@ export function App() {
               <button
                 key={p.id}
                 type="button"
-                onClick={() => setViewingPlayerId(p.id)}
+                onClick={() => {
+                  if (isSeatLocked && p.id !== viewingPlayerId) {
+                    setSelectedTileId(p.position);
+                    showToast(
+                      `Locked to ${viewingPlayer?.name} — inspecting ${p.name}'s current tile.`,
+                      'info'
+                    );
+                  } else {
+                    setViewingPlayerId(p.id);
+                  }
+                }}
                 className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1 text-left transition ${
                   p.isBankrupt
                     ? 'border-slate-800 bg-slate-900/50 opacity-45'
@@ -496,9 +825,12 @@ export function App() {
                 <div className="leading-tight">
                   <div className="flex items-center gap-1">
                     <span className="text-[11px] font-extrabold text-white">{p.name}</span>
-                    <span className="font-mono-num text-[10px] font-bold text-emerald-300">
-                      {formatCurrency(p.cash)}
-                    </span>
+                    <AnimatedCurrency
+                      value={p.cash}
+                      className="text-[10px] font-bold text-emerald-300"
+                      showDelta
+                      deltaPosition="inline"
+                    />
                   </div>
                   <span className="block max-w-[92px] truncate text-[9px] text-slate-400">
                     {p.inJail ? (
@@ -523,7 +855,16 @@ export function App() {
           <Leaderboard
             state={state}
             viewingPlayerId={viewingPlayerId}
-            onSelectPlayer={(pid) => setViewingPlayerId(pid)}
+            onSelectPlayer={(pid) => {
+              if (isSeatLocked && pid !== viewingPlayerId) {
+                showToast(
+                  `Seat locked to ${viewingPlayer?.name} — open your seat menu to switch.`,
+                  'info'
+                );
+                return;
+              }
+              setViewingPlayerId(pid);
+            }}
             onQuickTradeWith={(pid) => {
               setCounterTrade(null);
               setTradeTargetId(pid);
@@ -534,6 +875,19 @@ export function App() {
 
         {/* Center-Stage Interactive Family Group Chat */}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {/* Compact Dismissible "While You Were Away" Digest */}
+          <CatchUpDigest
+            roomCode={activeRoom.code}
+            state={state}
+            activityLog={activeRoom.activityLog}
+            viewingPlayerId={viewingPlayerId}
+            onOpenTrade={() => {
+              setCounterTrade(null);
+              setTradeTargetId(null);
+              setShowTradeModal(true);
+            }}
+          />
+
           <ChatStream
             state={state}
             rules={rules}
@@ -541,8 +895,10 @@ export function App() {
             chatMessages={activeRoom.chatMessages}
             viewingPlayerId={viewingPlayerId}
             isRolling={isRolling}
+            isSeatLocked={isSeatLocked}
+            freshEventIds={freshEventIds}
             onAction={handleAction}
-            onToggleReaction={toggleReaction}
+            onToggleReaction={handleToggleReaction}
             onSwitchToActive={(pid) => {
               setViewingPlayerId(pid);
               const target = state.players.find((p) => p.id === pid);
@@ -620,7 +976,18 @@ export function App() {
                 </div>
               </div>
 
-              {/* Row 2: Family Group Chat Input */}
+              {/* Row 2: Context-Aware 1-Tap Quick Banter Chips */}
+              <QuickBanterBar
+                state={state}
+                activityLog={activeRoom.activityLog}
+                viewingPlayerId={viewingPlayerId}
+                onSendQuickMessage={(text) => {
+                  sendChatMessage(text);
+                  playReactionPop();
+                }}
+              />
+
+              {/* Row 3: Family Group Chat Input */}
               <form onSubmit={handleSendChat} className="flex items-center gap-2">
                 <input
                   type="text"
@@ -688,6 +1055,14 @@ export function App() {
                 state={state}
                 viewingPlayerId={viewingPlayerId}
                 onSelectPlayer={(pid) => {
+                  if (isSeatLocked && pid !== viewingPlayerId) {
+                    showToast(
+                      `Seat locked to ${viewingPlayer?.name} — open your seat menu to switch.`,
+                      'info'
+                    );
+                    setShowMobileStandings(false);
+                    return;
+                  }
                   setViewingPlayerId(pid);
                   setShowMobileStandings(false);
                 }}

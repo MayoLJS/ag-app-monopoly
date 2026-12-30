@@ -21,6 +21,9 @@ interface BoardTileProps {
   playersHere: MonopolyPlayer[];
   isActivePlayerTile: boolean;
   isSelected: boolean;
+  showTerritoryWash?: boolean;
+  isHighlightedOwner?: boolean;
+  isDimmed?: boolean;
   onSelect: (tileId: number) => void;
 }
 
@@ -97,6 +100,9 @@ export const BoardTile: React.FC<BoardTileProps> = ({
   playersHere,
   isActivePlayerTile,
   isSelected,
+  showTerritoryWash = false,
+  isHighlightedOwner = false,
+  isDimmed = false,
   onSelect,
 }) => {
   const { row, col, side } = getTileGridPosition(tile.id);
@@ -242,26 +248,35 @@ export const BoardTile: React.FC<BoardTileProps> = ({
   // Crisp owner color indicator stripe along the outer edge of the tile
   const ownerEdgeStyle: React.CSSProperties | undefined = owner
     ? side === 'bottom'
-      ? { boxShadow: `inset 0 -3px 0 0 ${owner.color}` }
+      ? { boxShadow: `inset 0 -${showTerritoryWash ? 4 : 3}px 0 0 ${owner.color}` }
       : side === 'top'
-      ? { boxShadow: `inset 0 3px 0 0 ${owner.color}` }
+      ? { boxShadow: `inset 0 ${showTerritoryWash ? 4 : 3}px 0 0 ${owner.color}` }
       : side === 'left'
-      ? { boxShadow: `inset 3px 0 0 0 ${owner.color}` }
-      : { boxShadow: `inset -3px 0 0 0 ${owner.color}` }
+      ? { boxShadow: `inset ${showTerritoryWash ? 4 : 3}px 0 0 0 ${owner.color}` }
+      : { boxShadow: `inset -${showTerritoryWash ? 4 : 3}px 0 0 0 ${owner.color}` }
     : undefined;
 
-  const mortgagedPatternStyle: React.CSSProperties | undefined = isMortgaged
-    ? {
-        backgroundImage:
-          'repeating-linear-gradient(-45deg, rgba(100,116,139,0.09) 0px, rgba(100,116,139,0.09) 3px, transparent 3px, transparent 7px)',
-      }
-    : undefined;
+  const backgroundLayers: string[] = [];
+  if (isMortgaged) {
+    backgroundLayers.push(
+      'repeating-linear-gradient(-45deg, rgba(100,116,139,0.12) 0px, rgba(100,116,139,0.12) 3px, transparent 3px, transparent 7px)'
+    );
+  }
+  if (showTerritoryWash && owner) {
+    const washHex = isHighlightedOwner ? `${owner.color}42` : `${owner.color}28`;
+    backgroundLayers.push(`linear-gradient(${washHex}, ${washHex})`);
+  }
+
+  const surfaceOverlayStyle: React.CSSProperties | undefined =
+    backgroundLayers.length > 0
+      ? { backgroundImage: backgroundLayers.join(', ') }
+      : undefined;
 
   return (
     <button
       type="button"
       id={`board-tile-${tile.id}`}
-      style={{ ...gridStyle, ...ownerEdgeStyle, ...mortgagedPatternStyle }}
+      style={{ ...gridStyle, ...ownerEdgeStyle, ...surfaceOverlayStyle }}
       onClick={() => onSelect(tile.id)}
       aria-label={`${tile.name}${tile.price ? `, £${tile.price}` : ''}${
         owner ? `, owned by ${owner.name}` : ''
@@ -271,7 +286,9 @@ export const BoardTile: React.FC<BoardTileProps> = ({
       }${isMortgaged ? ' • Mortgaged' : ''}`}
       className={`group relative flex h-full w-full overflow-hidden border border-[#1a2c32]/75 text-[#122026] transition-all hover:z-30 hover:scale-[1.04] hover:bg-white hover:shadow-xl focus:outline-none ${containerFlexClass} ${tileTintClass} ${
         isActivePlayerTile ? 'z-10 ring-2 ring-emerald-500 ring-inset' : ''
-      } ${isSelected ? 'z-20 ring-2 ring-amber-500 ring-inset' : ''}`}
+      } ${isHighlightedOwner ? 'z-15 ring-2 ring-slate-900 ring-inset' : ''} ${
+        isSelected ? 'z-20 ring-2 ring-amber-500 ring-inset' : ''
+      } ${isDimmed ? 'opacity-30' : ''}`}
     >
       {/* Flex Color Band (Zero overlap!) */}
       {tile.kind === 'property' && groupMeta && (

@@ -7,7 +7,7 @@ import type {
   MonopolyHouseRules,
 } from '../games/monopoly/types';
 import { roomStorage, type MonopolyRoom } from '../services/roomStorage';
-import type { ChatMessage, PlayerSetup } from '../types/core';
+import type { ActivityEvent, ChatMessage, PlayerSetup } from '../types/core';
 
 function generateRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -42,6 +42,32 @@ function syncUrlRoomCode(code: string | null) {
   }
 }
 
+function getSeatStorageKey(roomCode: string): string {
+  return `family-tycoon:seat:${roomCode.trim().toUpperCase()}`;
+}
+
+function readClaimedSeat(roomCode: string | undefined): string | null {
+  if (!roomCode) return null;
+  try {
+    return window.localStorage.getItem(getSeatStorageKey(roomCode));
+  } catch {
+    return null;
+  }
+}
+
+function writeClaimedSeat(roomCode: string, playerId: string | null): void {
+  try {
+    const key = getSeatStorageKey(roomCode);
+    if (playerId) {
+      window.localStorage.setItem(key, playerId);
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore restricted storage
+  }
+}
+
 export interface ToastNotice {
   id: string;
   tone: 'success' | 'info' | 'warning' | 'error';
@@ -71,9 +97,15 @@ export function useGameStore() {
 
   const activeRoom = rooms.find((r) => r.id === activeRoomId) ?? null;
 
+  const [claimedSeatsByCode, setClaimedSeatsByCode] = useState<Record<string, string | null>>({});
+
   const [viewingPlayerId, setViewingPlayerId] = useState<string>(() => {
     const existing = roomStorage.listRooms();
     const first = existing[0];
+    const savedSeat = readClaimedSeat(first?.code);
+    if (savedSeat && first?.state.players.some((p) => p.id === savedSeat)) {
+      return savedSeat;
+    }
     return first?.state.turn.activePlayerId ?? 'p-sarah';
   });
 
@@ -97,11 +129,44 @@ export function useGameStore() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Derive valid viewingPlayerId during render instead of syncing in an effect
-  const effectiveViewingPlayerId =
-    activeRoom && activeRoom.state.players.some((p) => p.id === viewingPlayerId)
-      ? viewingPlayerId
-      : activeRoom?.state.turn.activePlayerId ?? viewingPlayerId;
+  // Resolve claimed seat for the active room (null = Pass-and-Play unlocked)
+  const rawClaimedSeat = activeRoom
+    ? activeRoom.code in claimedSeatsByCode
+      ? claimedSeatsByCode[activeRoom.code]
+      : readClaimedSeat(activeRoom.code)
+    : null;
+  const claimedPlayerId =
+    activeRoom && rawClaimedSeat && activeRoom.state.players.some((p) => p.id === rawClaimedSeat)
+      ? rawClaimedSeat
+      : null;
+  const isSeatLocked = claimedPlayerId !== null;
+
+  // Derive valid viewingPlayerId during render (locked seat takes precedence!)
+  const effectiveViewingPlayerId = claimedPlayerId
+    ? claimedPlayerId
+    : activeRoom && activeRoom.state.players.some((p) => p.id === viewingPlayerId)
+    ? viewingPlayerId
+    : activeRoom?.state.turn.activePlayerId ?? viewingPlayerId;
+
+  const claimSeat = useCallback(
+    (playerId: string) => {
+      if (!activeRoom) return;
+      const target = activeRoom.state.players.find((p) => p.id === playerId);
+      if (!target) return;
+      writeClaimedSeat(activeRoom.code, playerId);
+      setClaimedSeatsByCode((prev) => ({ ...prev, [activeRoom.code]: playerId }));
+      setViewingPlayerId(playerId);
+      showToast(`Locked this device to ${target.token} ${target.name}`, 'success');
+    },
+    [activeRoom, showToast, setClaimedSeatsByCode, setViewingPlayerId]
+  );
+
+  const enablePassAndPlay = useCallback(() => {
+    if (!activeRoom) return;
+    writeClaimedSeat(activeRoom.code, null);
+    setClaimedSeatsByCode((prev) => ({ ...prev, [activeRoom.code]: null }));
+    showToast('Pass-and-Play unlocked — anyone can switch seats on this device.', 'info');
+  }, [activeRoom, showToast, setClaimedSeatsByCode]);
 
   const upsertLocalRoom = useCallback((room: MonopolyRoom) => {
     roomStorage.saveRoom(room);
@@ -117,24 +182,32 @@ export function useGameStore() {
   }, []);
 
   const persistRoom = useCallback(
-    (updatedRoom: MonopolyRoom) => {
+    (updatedRoom: MonopolyRoom, syncKind: 'game' | 'social' = 'game') => {
+      const expectedVersion = updatedRoom.version;
       const stamped: MonopolyRoom = {
         ...updatedRoom,
+        version: (updatedRoom.version ?? 0) + 1,
         updatedAt: new Date().toISOString(),
       };
       upsertLocalRoom(stamped);
 
       isPushingRef.current = true;
-      void roomStorage.pushCloudRoom(stamped).then((res) => {
-        isPushingRef.current = false;
-        if (res?.room) {
-          setSyncStatus('synced');
+      void roomStorage
+        .pushCloudRoom(stamped, { expectedVersion, kind: syncKind })
+        .then((res) => {
+          isPushingRef.current = false;
+          if (!res) return;
           if (res.driver) setSyncDriver(res.driver);
-          upsertLocalRoom(res.room);
-        }
-      });
+          setSyncStatus('synced');
+          if (res.conflict && res.room) {
+            upsertLocalRoom(res.room);
+            showToast('Another family member just moved — synced latest board!', 'warning');
+          } else if (res.room) {
+            upsertLocalRoom(res.room);
+          }
+        });
     },
-    [upsertLocalRoom, setSyncStatus, setSyncDriver]
+    [upsertLocalRoom, showToast, setSyncDriver, setSyncStatus]
   );
 
   // Initial cloud bootstrap + URL ?room=CODE deep-link hydration
@@ -215,7 +288,7 @@ export function useGameStore() {
   }, [activeRoom, syncStatus, upsertLocalRoom]);
 
   const dispatchGameAction = useCallback(
-    (action: MonopolyAction): { ok: boolean; error?: string } => {
+    (action: MonopolyAction): { ok: boolean; error?: string; events?: ActivityEvent[] } => {
       if (!activeRoom) return { ok: false, error: 'No active game room.' };
       const adapter = getGameAdapter<MonopolyGameState, MonopolyAction, MonopolyHouseRules>(
         activeRoom.gameId
@@ -233,7 +306,7 @@ export function useGameStore() {
         activityLog: [...[...result.events].reverse(), ...activeRoom.activityLog].slice(0, 120),
       };
       persistRoom(updatedRoom);
-      return { ok: true };
+      return { ok: true, events: result.events };
     },
     [activeRoom, persistRoom, showToast]
   );
@@ -270,12 +343,15 @@ export function useGameStore() {
           ]
         : [];
 
-      persistRoom({
-        ...activeRoom,
-        updatedAt: new Date().toISOString(),
-        chatMessages: [...activeRoom.chatMessages, msg].slice(-80),
-        activityLog: [...extraEvents, ...activeRoom.activityLog].slice(0, 120),
-      });
+      persistRoom(
+        {
+          ...activeRoom,
+          updatedAt: new Date().toISOString(),
+          chatMessages: [...activeRoom.chatMessages, msg].slice(-80),
+          activityLog: [...extraEvents, ...activeRoom.activityLog].slice(0, 120),
+        },
+        'social'
+      );
     },
     [activeRoom, effectiveViewingPlayerId, persistRoom]
   );
@@ -415,19 +491,25 @@ export function useGameStore() {
       };
 
       if (targetKind === 'event') {
-        persistRoom({
-          ...activeRoom,
-          activityLog: activeRoom.activityLog.map((e) =>
-            e.id === itemId ? { ...e, reactions: updateMap(e.reactions) } : e
-          ),
-        });
+        persistRoom(
+          {
+            ...activeRoom,
+            activityLog: activeRoom.activityLog.map((e) =>
+              e.id === itemId ? { ...e, reactions: updateMap(e.reactions) } : e
+            ),
+          },
+          'social'
+        );
       } else {
-        persistRoom({
-          ...activeRoom,
-          chatMessages: activeRoom.chatMessages.map((m) =>
-            m.id === itemId ? { ...m, reactions: updateMap(m.reactions) } : m
-          ),
-        });
+        persistRoom(
+          {
+            ...activeRoom,
+            chatMessages: activeRoom.chatMessages.map((m) =>
+              m.id === itemId ? { ...m, reactions: updateMap(m.reactions) } : m
+            ),
+          },
+          'social'
+        );
       }
     },
     [activeRoom, effectiveViewingPlayerId, persistRoom]
@@ -438,6 +520,10 @@ export function useGameStore() {
     activeRoom,
     viewingPlayerId: effectiveViewingPlayerId,
     setViewingPlayerId,
+    claimedPlayerId,
+    isSeatLocked,
+    claimSeat,
+    enablePassAndPlay,
     syncStatus,
     syncDriver,
     toast,

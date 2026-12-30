@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { getGameAdapter } from '../../engine/gameRegistry';
 import type { PlayerSetup } from '../../types/core';
-import { LONDON_BOARD_TILES } from './boardData';
+import { BOARD_TILE_MAP, LONDON_BOARD_TILES } from './boardData';
 import { createDemoFamilyRoom } from './demoGame';
 import {
   calculateRent,
   createInitialMonopolyState,
   DEFAULT_MONOPOLY_RULES,
+  getOwnedTileIds,
   getPlayerNetWorth,
   reduceMonopolyState,
 } from './monopolyEngine';
+import { evaluateTradeFairness, findSmartTradeSuggestions } from './tradeIntelligence';
 import type { MonopolyAction, MonopolyGameState, MonopolyHouseRules } from './types';
 
 const TEST_PLAYERS: PlayerSetup[] = [
@@ -282,5 +284,69 @@ describe('Debt Resolution, Bankruptcy & Async Trades', () => {
     expect(accepted.state.players[1].cash).toBe(1400);
     expect(accepted.state.players[2].cash).toBe(1600);
     expect(getPlayerNetWorth(accepted.state, 'p2')).toBe(1600);
+  });
+
+  it('deals 2 non-duplicate-group starter deeds per player when Express Start is enabled', () => {
+    const { state, initialEvents } = createInitialMonopolyState(TEST_PLAYERS, {
+      ...DEFAULT_MONOPOLY_RULES,
+      expressStart: true,
+    });
+
+    for (const player of state.players) {
+      const owned = getOwnedTileIds(state, player.id);
+      expect(owned).toHaveLength(2);
+      const groups = owned.map((id) => BOARD_TILE_MAP[id]?.group).filter(Boolean);
+      expect(new Set(groups).size).toBe(groups.length);
+    }
+
+    expect(initialEvents.some((e) => e.message.includes('Express Start'))).toBe(true);
+  });
+
+  it('crowns the highest-net-worth player when Timed Tycoon turn limit is reached', () => {
+    const { state: s0, rules } = setupGame({ maxTurns: 25 });
+    s0.turn.turnNumber = 25;
+    s0.turn.phase = 'TURN_COMPLETE';
+    s0.players[0].cash = 1100;
+    s0.players[1].cash = 2400; // Dad leads in net worth
+    s0.players[2].cash = 1500;
+
+    const ended = reduceMonopolyState(s0, { type: 'END_TURN', playerId: 'p1' }, rules);
+    expect(ended.error).toBeUndefined();
+    expect(ended.state.turn.phase).toBe('GAME_OVER');
+    expect(ended.state.winnerId).toBe('p2');
+    expect(ended.events.some((e) => e.message.includes('Timed Tycoon'))).toBe(true);
+  });
+
+  it('detects Win-Win mutual set swaps and scores set-completion fairness accurately', () => {
+    const { state: s0 } = setupGame();
+    // Sarah owns 2/3 Orange (16, 18) + Pink (11)
+    // Dad owns 2/3 Pink (13, 14) + Orange (19)
+    s0.properties[16].ownerId = 'p1';
+    s0.properties[18].ownerId = 'p1';
+    s0.properties[11].ownerId = 'p1';
+    s0.properties[13].ownerId = 'p2';
+    s0.properties[14].ownerId = 'p2';
+    s0.properties[19].ownerId = 'p2';
+
+    const suggestions = findSmartTradeSuggestions(s0, 'p1');
+    expect(suggestions.length).toBeGreaterThan(0);
+    expect(suggestions[0].kind).toBe('win_win');
+    expect(suggestions[0].targetPlayerId).toBe('p2');
+    expect(suggestions[0].offerTileIds).toEqual([11]);
+    expect(suggestions[0].requestTileIds).toEqual([19]);
+
+    const fairness = evaluateTradeFairness(s0, {
+      fromPlayerId: 'p1',
+      toPlayerId: 'p2',
+      offerTileIds: suggestions[0].offerTileIds,
+      offerCash: suggestions[0].offerCash,
+      offerJailCards: 0,
+      requestTileIds: suggestions[0].requestTileIds,
+      requestCash: suggestions[0].requestCash,
+      requestJailCards: 0,
+    });
+    expect(fairness.completesForFrom).toContain('orange');
+    expect(fairness.completesForTo).toContain('pink');
+    expect(fairness.verdict).toBe('balanced');
   });
 });

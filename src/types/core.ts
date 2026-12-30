@@ -70,6 +70,8 @@ export interface GameRoom<TState = unknown, TRules = unknown> {
   gameId: GameId;
   createdAt: string;
   updatedAt: string;
+  /** Monotonic server revision number for conflict-safe multi-device sync */
+  version?: number;
   rules: TRules;
   state: TState;
   activityLog: ActivityEvent[];
