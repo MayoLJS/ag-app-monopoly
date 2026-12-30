@@ -87,6 +87,7 @@ export async function POST(request: Request): Promise<Response> {
       itemId?: string;
       emoji?: string;
       demoActorId?: string;
+      aiSenderId?: string;
     };
 
     const sessionProfileId = extractSessionProfileId(request);
@@ -244,14 +245,24 @@ export async function POST(request: Request): Promise<Response> {
       }
 
       const actorId = getActionActorId(gameAction);
-      if (!isDemo && actorId && actorId !== profile!.id) {
+      const actorPlayer = actorId ? state.players.find((p) => p.id === actorId) : null;
+      const isHostAuthorizedAiMove = Boolean(
+        actorPlayer?.isAi && profile && room.hostId === profile.id
+      );
+
+      if (!isDemo && actorId && actorId !== profile!.id && !isHostAuthorizedAiMove) {
         return json(
           { error: 'Turn locked: you can only act for your own family profile!' },
           403
         );
       }
 
-      if (!isDemo && actorId && !state.players.some((p) => p.id === profile!.id)) {
+      if (
+        !isDemo &&
+        actorId &&
+        !isHostAuthorizedAiMove &&
+        !state.players.some((p) => p.id === profile!.id)
+      ) {
         return json({ error: 'You are spectating this room and cannot make moves.' }, 403);
       }
 
@@ -272,9 +283,15 @@ export async function POST(request: Request): Promise<Response> {
         activityLog: [...[...result.events].reverse(), ...activityLog].slice(0, 120),
       });
 
-      if (!isDemo) {
+      if (!isDemo && !room.isSoloAi) {
         const nextActiveId = result.state.turn.activePlayerId;
-        if (nextActiveId && nextActiveId !== prevActiveId && nextActiveId !== profile!.id) {
+        const nextActivePlayer = result.state.players.find((p) => p.id === nextActiveId);
+        if (
+          nextActiveId &&
+          !nextActivePlayer?.isAi &&
+          nextActiveId !== prevActiveId &&
+          nextActiveId !== profile!.id
+        ) {
           waitUntil(
             sendPushToProfile(nextActiveId, {
               title: `🎲 Your turn in ${room.name}!`,
@@ -286,14 +303,17 @@ export async function POST(request: Request): Promise<Response> {
         }
 
         if (gameAction.type === 'PROPOSE_TRADE' && gameAction.toPlayerId !== profile!.id) {
-          waitUntil(
-            sendPushToProfile(gameAction.toPlayerId, {
-              title: `🤝 Trade offer from ${profile!.name}`,
-              body: `Check your incoming deal in ${room.name}!`,
-              url: `/?room=${room.code}`,
-              tag: `trade-${room.code}`,
-            })
-          );
+          const targetPlayer = result.state.players.find((p) => p.id === gameAction.toPlayerId);
+          if (!targetPlayer?.isAi) {
+            waitUntil(
+              sendPushToProfile(gameAction.toPlayerId, {
+                title: `🤝 Trade offer from ${profile!.name}`,
+                body: `Check your incoming deal in ${room.name}!`,
+                url: `/?room=${room.code}`,
+                tag: `trade-${room.code}`,
+              })
+            );
+          }
         }
 
         if (
@@ -302,7 +322,8 @@ export async function POST(request: Request): Promise<Response> {
           result.state.pendingAuction
         ) {
           for (const pid of result.state.pendingAuction.eligiblePlayerIds) {
-            if (pid !== profile!.id) {
+            const bidder = result.state.players.find((p) => p.id === pid);
+            if (pid !== profile!.id && !bidder?.isAi) {
               waitUntil(
                 sendPushToProfile(pid, {
                   title: `🔨 Sealed Auction Open in ${room.name}`,
@@ -324,7 +345,14 @@ export async function POST(request: Request): Promise<Response> {
       const trimmed = (body.text ?? '').trim();
       if (!trimmed) return json({ error: 'Message cannot be empty.' }, 400);
 
-      const sender = isDemo
+      const requestedAiSender =
+        body.aiSenderId && profile && room.hostId === profile.id
+          ? state.players.find((p) => p.id === body.aiSenderId && p.isAi)
+          : null;
+
+      const sender = requestedAiSender
+        ? requestedAiSender
+        : isDemo
         ? state.players.find((p) => p.id === body.demoActorId) ?? state.players[0]
         : profile!;
 

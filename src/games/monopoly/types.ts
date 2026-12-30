@@ -75,6 +75,8 @@ export interface MonopolyPlayer extends PlayerBase {
   jailTurns: number;
   getOutOfJailCards: number;
   consecutiveDoubles: number;
+  /** Number of full laps completed around London (passing/landing on GO) */
+  lapsCompleted?: number;
 }
 
 export interface PropertyState {
@@ -92,6 +94,8 @@ export interface MonopolyHouseRules {
   auctionsEnabled: boolean;
   turnTimerHours: TurnTimerOption;
   evenBuildingRule: boolean;
+  /** Everyone must complete 1 full lap past GO before buying unowned properties */
+  requireFirstLapBeforeBuying?: boolean;
   /** Deal 2 balanced starter deeds per player on Turn 1 for faster trading & action */
   expressStart?: boolean;
   /** Optional turn-limit victory (highest net worth wins when reached); 0 = Classic */

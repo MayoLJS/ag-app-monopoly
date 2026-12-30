@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BellRing,
+  Bot,
   Building2,
   Check,
   Crown,
@@ -35,6 +36,7 @@ import { ProfileModal } from './components/ProfileModal';
 import { QuickBanterBar } from './components/QuickBanterBar';
 import { TradeModal } from './components/TradeModal';
 import { WaitingRoomScreen } from './components/WaitingRoomScreen';
+import { AI_DIFFICULTY_META, chooseNextAiAction } from './games/monopoly/aiEngine';
 import { BOARD_TILE_MAP } from './games/monopoly/boardData';
 import type { MonopolyAction, TradeOffer } from './games/monopoly/types';
 import { useGameStore } from './store/gameStore';
@@ -87,11 +89,13 @@ export function App() {
     disablePushAlerts,
     openDemoSandbox,
     createLobbyRoom,
+    createSoloAiRoom,
     joinActiveRoom,
     leaveActiveRoom,
     startActiveRoom,
     dispatchGameAction,
     sendChatMessage,
+    sendAiChatMessage,
     nudgeActivePlayer,
     toggleReaction,
     joinRoomByCode,
@@ -200,6 +204,62 @@ export function App() {
     }
   }, []);
 
+  const handleAction = useCallback(
+    (action: MonopolyAction): { ok: boolean; error?: string } => {
+      if (action.type === 'ROLL_DICE' && !action.forcedDice) {
+        if (isRolling) return { ok: true };
+        setIsRolling(true);
+        playDiceShake();
+
+        rollTimeoutRef.current = window.setTimeout(() => {
+          rollTimeoutRef.current = null;
+          setIsRolling(false);
+          const res = dispatchGameAction(action);
+          if (res.ok) triggerEventsFeedback(res.events);
+        }, 580);
+
+        return { ok: true };
+      }
+
+      const res = dispatchGameAction(action);
+      if (res.ok) triggerEventsFeedback(res.events);
+      return res;
+    },
+    [dispatchGameAction, isRolling, triggerEventsFeedback]
+  );
+
+  // Live Automated AI Turn Runner (Solo vs AI rooms)
+  useEffect(() => {
+    if (!activeRoom || activeRoom.status === 'waiting') return;
+    if (activeRoom.state.turn.phase === 'GAME_OVER' || isRolling) return;
+    const canDriveAi =
+      activeRoom.isDemo || !activeRoom.hostId || activeRoom.hostId === currentUser?.id;
+    if (!canDriveAi) return;
+
+    const nextAiMove = chooseNextAiAction(
+      activeRoom.state,
+      activeRoom.rules,
+      activeRoom.aiDifficulty ?? 'serious'
+    );
+    if (!nextAiMove) return;
+
+    const delayMs =
+      nextAiMove.decision.action.type === 'ROLL_DICE'
+        ? 850
+        : nextAiMove.decision.action.type === 'END_TURN'
+        ? 680
+        : 760;
+
+    const timer = window.setTimeout(() => {
+      const res = handleAction(nextAiMove.decision.action);
+      if (res.ok && nextAiMove.decision.banter) {
+        sendAiChatMessage(nextAiMove.aiPlayer.id, nextAiMove.decision.banter);
+      }
+    }, delayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [activeRoom, currentUser?.id, handleAction, isRolling, sendAiChatMessage]);
+
   const pendingIncomingTradesCount = useMemo(() => {
     if (!activeRoom) return 0;
     return activeRoom.state.trades.filter(
@@ -280,6 +340,7 @@ export function App() {
           onOpenRoom={openRoom}
           onJoinCode={joinRoomByCode}
           onCreateLobbyRoom={createLobbyRoom}
+          onCreateSoloAiRoom={createSoloAiRoom}
           onResetDemo={resetDemoRoom}
           onImportJson={importRoomFromJson}
         />
@@ -320,43 +381,27 @@ export function App() {
   // 4. Active Chat-First Monopoly Room
   const { state, rules } = activeRoom;
   const isDemo = Boolean(activeRoom.isDemo);
+  const isSoloAi = Boolean(activeRoom.isSoloAi);
+  const aiDiffMeta = isSoloAi
+    ? AI_DIFFICULTY_META[activeRoom.aiDifficulty ?? 'serious']
+    : null;
   const activePlayer = state.players.find((p) => p.id === state.turn.activePlayerId);
   const viewingPlayer = state.players.find((p) => p.id === viewingPlayerId);
   const isMyTurn = Boolean(
     viewingPlayer && viewingPlayerId === state.turn.activePlayerId && !viewingPlayer.isBankrupt
   );
 
-  const whatsappNudgeUrl = activePlayer
-    ? buildWhatsAppTurnNudgeUrl({
-        targetName: activePlayer.name,
-        roomName: activeRoom.name,
-        roomCode: activeRoom.code,
-        dayNumber: state.turn.dayNumber,
-        turnNumber: state.turn.turnNumber,
-        whatsappNumber: activeRoom.playerWhatsapp?.[activePlayer.id],
-      })
-    : null;
-
-  const handleAction = (action: MonopolyAction): { ok: boolean; error?: string } => {
-    if (action.type === 'ROLL_DICE' && !action.forcedDice) {
-      if (isRolling) return { ok: true };
-      setIsRolling(true);
-      playDiceShake();
-
-      rollTimeoutRef.current = window.setTimeout(() => {
-        rollTimeoutRef.current = null;
-        setIsRolling(false);
-        const res = dispatchGameAction(action);
-        if (res.ok) triggerEventsFeedback(res.events);
-      }, 580);
-
-      return { ok: true };
-    }
-
-    const res = dispatchGameAction(action);
-    if (res.ok) triggerEventsFeedback(res.events);
-    return res;
-  };
+  const whatsappNudgeUrl =
+    activePlayer && !activePlayer.isAi && !isSoloAi
+      ? buildWhatsAppTurnNudgeUrl({
+          targetName: activePlayer.name,
+          roomName: activeRoom.name,
+          roomCode: activeRoom.code,
+          dayNumber: state.turn.dayNumber,
+          turnNumber: state.turn.turnNumber,
+          whatsappNumber: activeRoom.playerWhatsapp?.[activePlayer.id],
+        })
+      : null;
 
   const handleCopyInviteLink = async () => {
     const inviteUrl = buildRoomUrl(activeRoom.code);
@@ -428,6 +473,15 @@ export function App() {
     }
 
     if (!isMyTurn && activePlayer) {
+      if (activePlayer.isAi) {
+        return (
+          <span className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/15 px-3 py-2 text-xs font-extrabold text-sky-200">
+            <Bot className="h-3.5 w-3.5 animate-pulse text-sky-400" />
+            <span>{activePlayer.name} playing…</span>
+          </span>
+        );
+      }
+
       if (isDemo && !isSeatLocked) {
         return (
           <button
@@ -551,6 +605,7 @@ export function App() {
 
   const showPushPromptBanner =
     !isDemo &&
+    !isSoloAi &&
     currentUser &&
     !currentUser.hasPush &&
     !dismissedPushBanner &&
@@ -578,16 +633,22 @@ export function App() {
                 <h1 className="font-display truncate text-sm font-extrabold tracking-tight text-white sm:text-base">
                   {activeRoom.name}
                 </h1>
-                <button
-                  type="button"
-                  onClick={handleCopyInviteLink}
-                  title="Copy shareable invite link"
-                  className="font-mono-num hidden shrink-0 items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold tracking-widest text-amber-300 transition hover:bg-slate-700 sm:inline-flex"
-                >
-                  {activeRoom.code}
-                  <Share2 className="h-2.5 w-2.5 text-slate-400" />
-                </button>
-                {isDemo ? (
+                {!isSoloAi && (
+                  <button
+                    type="button"
+                    onClick={handleCopyInviteLink}
+                    title="Copy shareable invite link"
+                    className="font-mono-num hidden shrink-0 items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold tracking-widest text-amber-300 transition hover:bg-slate-700 sm:inline-flex"
+                  >
+                    {activeRoom.code}
+                    <Share2 className="h-2.5 w-2.5 text-slate-400" />
+                  </button>
+                )}
+                {isSoloAi && aiDiffMeta ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-500/20 px-2 py-0.5 text-[9px] font-extrabold text-violet-200">
+                    {aiDiffMeta.emoji} {aiDiffMeta.label} AI
+                  </span>
+                ) : isDemo ? (
                   <span className="hidden rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-300 sm:inline-flex">
                     Demo
                   </span>
@@ -877,6 +938,12 @@ export function App() {
                   <p className="font-bold text-white">Active House Rules</p>
                   <ul className="mt-2 space-y-1.5 text-slate-300">
                     <li className="flex justify-between">
+                      <span>First Lap Before Buying</span>
+                      <strong className={rules.requireFirstLapBeforeBuying ? 'text-sky-300' : 'text-slate-500'}>
+                        {rules.requireFirstLapBeforeBuying ? 'ON (Lap 1)' : 'OFF'}
+                      </strong>
+                    </li>
+                    <li className="flex justify-between">
                       <span>Free Parking Jackpot</span>
                       <strong className={rules.freeParkingJackpot ? 'text-emerald-400' : 'text-slate-500'}>
                         {rules.freeParkingJackpot ? 'ON' : 'OFF'}
@@ -1051,6 +1118,7 @@ export function App() {
           <Leaderboard
             state={state}
             viewingPlayerId={viewingPlayerId}
+            requireFirstLapBeforeBuying={Boolean(rules.requireFirstLapBeforeBuying)}
             onSelectPlayer={(pid) => {
               if ((!isDemo || isSeatLocked) && pid !== viewingPlayerId) {
                 const target = state.players.find((pl) => pl.id === pid);
@@ -1168,17 +1236,19 @@ export function App() {
                     </>
                   )}
 
-                  <button
-                    type="button"
-                    id="dock-nudge-btn"
-                    aria-label="Push Nudge Active Player"
-                    title="Send Push & Chat Nudge"
-                    onClick={handleNudge}
-                    className="inline-flex items-center gap-1 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-xs font-bold text-amber-200 transition hover:bg-amber-500/20"
-                  >
-                    <BellRing className="h-3.5 w-3.5 text-amber-400" />
-                    <span className="hidden sm:inline">Ping</span>
-                  </button>
+                  {!isSoloAi && !activePlayer?.isAi && (
+                    <button
+                      type="button"
+                      id="dock-nudge-btn"
+                      aria-label="Push Nudge Active Player"
+                      title="Send Push & Chat Nudge"
+                      onClick={handleNudge}
+                      className="inline-flex items-center gap-1 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-xs font-bold text-amber-200 transition hover:bg-amber-500/20"
+                    >
+                      <BellRing className="h-3.5 w-3.5 text-amber-400" />
+                      <span className="hidden sm:inline">Ping</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1261,6 +1331,7 @@ export function App() {
               <Leaderboard
                 state={state}
                 viewingPlayerId={viewingPlayerId}
+                requireFirstLapBeforeBuying={Boolean(rules.requireFirstLapBeforeBuying)}
                 onSelectPlayer={(pid) => {
                   if ((!isDemo || isSeatLocked) && pid !== viewingPlayerId) {
                     const target = state.players.find((pl) => pl.id === pid);

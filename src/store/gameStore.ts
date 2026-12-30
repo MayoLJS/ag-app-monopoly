@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getGameAdapter } from '../engine/gameRegistry';
+import { AI_DIFFICULTY_META, buildAiOpponents } from '../games/monopoly/aiEngine';
 import { createDemoFamilyRoom } from '../games/monopoly/demoGame';
 import type {
   MonopolyAction,
@@ -18,6 +19,7 @@ import {
 import { roomStorage, type MonopolyRoom } from '../services/roomStorage';
 import type {
   ActivityEvent,
+  AiDifficulty,
   ChatMessage,
   PlayerSetup,
   PublicProfileSummary,
@@ -140,6 +142,7 @@ export function useGameStore() {
   const [toast, setToast] = useState<ToastNotice | null>(null);
 
   const isPushingRef = useRef(false);
+  const actionQueueRef = useRef<Promise<void>>(Promise.resolve());
   const activeRoom = rooms.find((r) => r.id === activeRoomId) ?? null;
 
   const showToast = useCallback(
@@ -340,9 +343,9 @@ export function useGameStore() {
     syncUrlRoomCode(activeRoom?.code ?? null);
   }, [activeRoom?.code]);
 
-  // Live multi-device polling every 3.5s (active rooms & waiting rooms!)
+  // Live multi-device polling every 3.5s (multiplayer active rooms & waiting rooms)
   useEffect(() => {
-    if (!activeRoom || syncStatus === 'local') return;
+    if (!activeRoom || activeRoom.isSoloAi || syncStatus === 'local') return;
     const code = activeRoom.code;
     const latestUpdatedAt = activeRoom.updatedAt;
 
@@ -378,6 +381,11 @@ export function useGameStore() {
   const handlePostAuthRedirect = useCallback(
     async (profile: UserProfile) => {
       setDemoGuestMode(false);
+      // Refresh rooms now that we are authenticated so private Solo vs AI rooms load immediately
+      const cloudList = await roomStorage.fetchCloudRooms();
+      if (cloudList?.rooms) {
+        for (const r of cloudList.rooms) upsertLocalRoom(r);
+      }
       if (invitedRoomCode) {
         const remote = await roomStorage.fetchCloudRoom(invitedRoomCode);
         if (remote?.room) {
@@ -570,6 +578,109 @@ export function useGameStore() {
     [currentUser, showToast, upsertLocalRoom]
   );
 
+  // Create an instant Solo vs AI Room (Casual / Serious / Tycoon)
+  const createSoloAiRoom = useCallback(
+    async (
+      name: string,
+      rules: MonopolyHouseRules,
+      aiDifficulty: AiDifficulty,
+      aiCount: number
+    ) => {
+      if (!currentUser) {
+        showToast('Sign in to start a Solo vs AI game.', 'warning');
+        return null;
+      }
+
+      isPushingRef.current = true;
+      const cloudRes = await roomStorage.createCloudSoloAiRoom(
+        name,
+        rules,
+        aiDifficulty,
+        aiCount
+      );
+      isPushingRef.current = false;
+
+      if (cloudRes?.room) {
+        setSyncStatus('synced');
+        if (cloudRes.driver) setSyncDriver(cloudRes.driver);
+        upsertLocalRoom(cloudRes.room);
+        setActiveRoomId(cloudRes.room.id);
+        const diffMeta = AI_DIFFICULTY_META[aiDifficulty];
+        showToast(`🤖 Started Solo vs ${diffMeta.label} AI! Your roll first.`, 'success');
+        return cloudRes.room;
+      }
+      if (cloudRes?.error) {
+        showToast(cloudRes.error, 'error');
+        return null;
+      }
+
+      // Offline local dev fallback
+      const adapter = getGameAdapter<MonopolyGameState, MonopolyAction, MonopolyHouseRules>(
+        'monopoly'
+      );
+      const hostPlayer: PlayerSetup = {
+        id: currentUser.id,
+        name: currentUser.name,
+        initials: currentUser.initials,
+        token: currentUser.token,
+        color: currentUser.color,
+        isAi: false,
+      };
+      const aiPlayers = buildAiOpponents(hostPlayer, aiCount, aiDifficulty);
+      const allPlayers = [hostPlayer, ...aiPlayers];
+      const { state, initialEvents } = adapter.createInitialState(allPlayers, {
+        ...rules,
+        turnTimerHours: 0,
+      });
+      const now = new Date().toISOString();
+      const code = generateRoomCode();
+      const diffMeta = AI_DIFFICULTY_META[aiDifficulty];
+      const leadAi = aiPlayers[0];
+      const greeting =
+        aiDifficulty === 'tycoon'
+          ? `Welcome to London, ${currentUser.name}! Don't expect any cheap deals at my table. 👑`
+          : aiDifficulty === 'serious'
+          ? `Ready for a proper match, ${currentUser.name}? Let's see who owns Mayfair first! 🎯`
+          : `Hey ${currentUser.name}! Relaxed London game — good luck and have fun rolling! 🌱`;
+
+      const localRoom: MonopolyRoom = {
+        id: `room-ai-${Date.now().toString(36)}`,
+        code,
+        name: name.trim() || `${currentUser.name} vs ${diffMeta.label} AI`,
+        gameId: 'monopoly',
+        status: 'active',
+        hostId: currentUser.id,
+        isDemo: false,
+        isSoloAi: true,
+        aiDifficulty,
+        lobbyPlayers: allPlayers,
+        playerWhatsapp: {},
+        createdAt: now,
+        updatedAt: now,
+        rules: { ...rules, turnTimerHours: 0 },
+        state,
+        activityLog: initialEvents,
+        chatMessages: leadAi
+          ? [
+              {
+                id: `chat-ai-intro-${Date.now()}`,
+                senderId: leadAi.id,
+                senderName: leadAi.name,
+                senderColor: leadAi.color,
+                text: greeting,
+                timestamp: now,
+              },
+            ]
+          : [],
+      };
+      upsertLocalRoom(localRoom);
+      setActiveRoomId(localRoom.id);
+      showToast(`🤖 Started Solo vs ${diffMeta.label} AI!`, 'success');
+      return localRoom;
+    },
+    [currentUser, showToast, upsertLocalRoom]
+  );
+
   // Waiting Room mutations
   const joinActiveRoom = useCallback(async () => {
     if (!activeRoom || !currentUser) return;
@@ -614,33 +725,28 @@ export function useGameStore() {
       if (!activeRoom) return { ok: false, error: 'No active game room.' };
       const isRealCloudRoom = !activeRoom.isDemo && syncStatus === 'synced';
 
+      // For Solo vs AI rooms, freeze dice roll once so optimistic UI and cloud save match 100%
+      const resolvedAction: MonopolyAction =
+        activeRoom.isSoloAi && action.type === 'ROLL_DICE' && !action.forcedDice
+          ? {
+              ...action,
+              forcedDice: [
+                Math.floor(Math.random() * 6) + 1,
+                Math.floor(Math.random() * 6) + 1,
+              ],
+            }
+          : action;
+
       // Always validate locally first for instant feedback
       const adapter = getGameAdapter<MonopolyGameState, MonopolyAction, MonopolyHouseRules>(
         activeRoom.gameId
       );
-      const localResult = adapter.reduce(activeRoom.state, action, activeRoom.rules);
+      const localResult = adapter.reduce(activeRoom.state, resolvedAction, activeRoom.rules);
       if (localResult.error) {
         showToast(localResult.error, 'error');
         return { ok: false, error: localResult.error };
       }
 
-      if (isRealCloudRoom) {
-        // Authoritative server execution (enforces turn lock + sends automatic Web Push alerts!)
-        isPushingRef.current = true;
-        void roomStorage
-          .postRoomAction(activeRoom.code, { action: 'game_action', gameAction: action })
-          .then((res) => {
-            isPushingRef.current = false;
-            if (res?.room) {
-              upsertLocalRoom(res.room);
-            } else if (res?.error) {
-              showToast(res.error, 'error');
-            }
-          });
-        return { ok: true, events: localResult.events };
-      }
-
-      // Demo sandbox or offline local mode
       const updatedRoom: MonopolyRoom = {
         ...activeRoom,
         status: localResult.state.turn.phase === 'GAME_OVER' ? 'finished' : activeRoom.status,
@@ -648,6 +754,31 @@ export function useGameStore() {
         state: localResult.state,
         activityLog: [...[...localResult.events].reverse(), ...activeRoom.activityLog].slice(0, 120),
       };
+
+      if (isRealCloudRoom) {
+        if (activeRoom.isSoloAi) {
+          // Instant optimistic update for smooth AI pacing, serialized cleanly to cloud!
+          upsertLocalRoom(updatedRoom);
+        }
+        const roomCode = activeRoom.code;
+        const isSolo = Boolean(activeRoom.isSoloAi);
+        actionQueueRef.current = actionQueueRef.current.then(async () => {
+          isPushingRef.current = true;
+          const res = await roomStorage.postRoomAction(roomCode, {
+            action: 'game_action',
+            gameAction: resolvedAction,
+          });
+          isPushingRef.current = false;
+          if (res?.room && !isSolo) {
+            upsertLocalRoom(res.room);
+          } else if (res?.error) {
+            showToast(res.error, 'error');
+          }
+        });
+        return { ok: true, events: localResult.events };
+      }
+
+      // Demo sandbox or offline local mode
       persistDemoOrLocalRoom(updatedRoom, 'game');
       return { ok: true, events: localResult.events };
     },
@@ -683,20 +814,60 @@ export function useGameStore() {
       upsertLocalRoom(optimistic);
 
       if (syncStatus === 'synced') {
-        isPushingRef.current = true;
-        void roomStorage
-          .postRoomAction(activeRoom.code, {
+        const roomCode = activeRoom.code;
+        const demoActorId = activeRoom.isDemo ? effectiveViewingPlayerId : undefined;
+        actionQueueRef.current = actionQueueRef.current.then(async () => {
+          isPushingRef.current = true;
+          const res = await roomStorage.postRoomAction(roomCode, {
             action: 'chat',
             text: trimmed,
-            demoActorId: activeRoom.isDemo ? effectiveViewingPlayerId : undefined,
-          })
-          .then((res) => {
-            isPushingRef.current = false;
-            if (res?.room) upsertLocalRoom(res.room);
+            demoActorId,
           });
+          isPushingRef.current = false;
+          if (res?.room && !activeRoom.isSoloAi) upsertLocalRoom(res.room);
+        });
       }
     },
     [activeRoom, currentUser, effectiveViewingPlayerId, syncStatus, upsertLocalRoom]
+  );
+
+  const sendAiChatMessage = useCallback(
+    (aiPlayerId: string, text: string) => {
+      if (!activeRoom) return;
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      const aiSender = activeRoom.state.players.find((p) => p.id === aiPlayerId && p.isAi);
+      if (!aiSender) return;
+
+      const msg: ChatMessage = {
+        id: `chat-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        senderId: aiSender.id,
+        senderName: aiSender.name,
+        senderColor: aiSender.color,
+        text: trimmed,
+        timestamp: new Date().toISOString(),
+      };
+
+      upsertLocalRoom({
+        ...activeRoom,
+        updatedAt: new Date().toISOString(),
+        chatMessages: [...activeRoom.chatMessages, msg].slice(-100),
+      });
+
+      if (syncStatus === 'synced') {
+        const roomCode = activeRoom.code;
+        actionQueueRef.current = actionQueueRef.current.then(async () => {
+          isPushingRef.current = true;
+          await roomStorage.postRoomAction(roomCode, {
+            action: 'chat',
+            text: trimmed,
+            aiSenderId: aiSender.id,
+          });
+          isPushingRef.current = false;
+        });
+      }
+    },
+    [activeRoom, syncStatus, upsertLocalRoom]
   );
 
   const nudgeActivePlayer = useCallback(async () => {
@@ -916,11 +1087,13 @@ export function useGameStore() {
     disablePushAlerts,
     openDemoSandbox,
     createLobbyRoom,
+    createSoloAiRoom,
     joinActiveRoom,
     leaveActiveRoom,
     startActiveRoom,
     dispatchGameAction,
     sendChatMessage,
+    sendAiChatMessage,
     nudgeActivePlayer,
     toggleReaction,
     joinRoomByCode,

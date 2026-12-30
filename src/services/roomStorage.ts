@@ -1,4 +1,4 @@
-import type { GameRoom } from '../types/core';
+import type { AiDifficulty, GameRoom } from '../types/core';
 import type {
   MonopolyAction,
   MonopolyGameState,
@@ -52,12 +52,18 @@ export interface RoomStorageService {
     name: string,
     rules: MonopolyHouseRules
   ): Promise<CloudMutationResponse | null>;
+  createCloudSoloAiRoom(
+    name: string,
+    rules: MonopolyHouseRules,
+    aiDifficulty: AiDifficulty,
+    aiCount: number
+  ): Promise<CloudMutationResponse | null>;
   postRoomAction(
     code: string,
     payload:
       | { action: 'join' | 'leave' | 'start' }
       | { action: 'game_action'; gameAction: MonopolyAction }
-      | { action: 'chat'; text: string; demoActorId?: string }
+      | { action: 'chat'; text: string; demoActorId?: string; aiSenderId?: string }
       | {
           action: 'react';
           targetKind: 'event' | 'chat';
@@ -205,12 +211,26 @@ class HybridRoomStorageService implements RoomStorageService {
     return { ...res.data, httpStatus: res.status };
   }
 
+  async createCloudSoloAiRoom(
+    name: string,
+    rules: MonopolyHouseRules,
+    aiDifficulty: AiDifficulty,
+    aiCount: number
+  ): Promise<CloudMutationResponse | null> {
+    const res = await safeJsonFetch<CloudMutationResponse>('/api/rooms', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'create_solo_ai', name, rules, aiDifficulty, aiCount }),
+    });
+    if (!res) return null;
+    return { ...res.data, httpStatus: res.status };
+  }
+
   async postRoomAction(
     code: string,
     payload:
       | { action: 'join' | 'leave' | 'start' }
       | { action: 'game_action'; gameAction: MonopolyAction }
-      | { action: 'chat'; text: string; demoActorId?: string }
+      | { action: 'chat'; text: string; demoActorId?: string; aiSenderId?: string }
       | {
           action: 'react';
           targetKind: 'event' | 'chat';

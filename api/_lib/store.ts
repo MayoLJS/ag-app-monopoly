@@ -17,12 +17,16 @@ export interface StoredRoom {
   status?: 'waiting' | 'active' | 'finished';
   hostId?: string;
   isDemo?: boolean;
+  isSoloAi?: boolean;
+  aiDifficulty?: 'casual' | 'serious' | 'tycoon';
   lobbyPlayers?: Array<{
     id: string;
     name: string;
     initials: string;
     token: string;
     color: string;
+    isAi?: boolean;
+    aiDifficulty?: 'casual' | 'serious' | 'tycoon';
   }>;
   playerWhatsapp?: Record<string, string>;
   createdAt: string;

@@ -173,14 +173,24 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
     );
   }
 
-  // 3. Not your turn — sleek waiting status card with WhatsApp Nudge + Push Ping (locked in real games!)
+  // 3. Not your turn — sleek waiting status card (AI thinking state OR WhatsApp Nudge + Push Ping)
   if (!isMyTurn && activePlayer) {
     const activeTile = BOARD_TILE_MAP[activePlayer.position];
     const isSpectator = !isDemo && !viewingPlayer;
     const canQuickSwitch = isDemo && !isSeatLocked;
+    const isAiTurn = Boolean(activePlayer.isAi);
+    const aiLevelLabel = activePlayer.aiDifficulty
+      ? activePlayer.aiDifficulty.charAt(0).toUpperCase() + activePlayer.aiDifficulty.slice(1)
+      : 'AI';
 
     return (
-      <div className="animate-card-reveal mx-auto w-full max-w-md rounded-2xl border border-amber-500/35 bg-gradient-to-br from-[#1d2536] to-[#131b2b] p-3.5 shadow-lg">
+      <div
+        className={`animate-card-reveal mx-auto w-full max-w-md rounded-2xl border p-3.5 shadow-lg ${
+          isAiTurn
+            ? 'border-sky-400/45 bg-gradient-to-br from-[#16243a] to-[#111927]'
+            : 'border-amber-500/35 bg-gradient-to-br from-[#1d2536] to-[#131b2b]'
+        }`}
+      >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <span
@@ -190,15 +200,28 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
               {activePlayer.token}
             </span>
             <div className="min-w-0">
-              <p className="truncate text-xs font-extrabold text-amber-200">
-                {isSpectator
-                  ? `Spectating • ${activePlayer.name}'s turn`
-                  : `Waiting on ${activePlayer.name}'s turn`}
-              </p>
+              <div className="flex items-center gap-1.5">
+                <p
+                  className={`truncate text-xs font-extrabold ${
+                    isAiTurn ? 'text-sky-200' : 'text-amber-200'
+                  }`}
+                >
+                  {isAiTurn
+                    ? `${activePlayer.name} is making a move…`
+                    : isSpectator
+                    ? `Spectating • ${activePlayer.name}'s turn`
+                    : `Waiting on ${activePlayer.name}'s turn`}
+                </p>
+                {isAiTurn && (
+                  <span className="shrink-0 rounded-full bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-extrabold text-sky-300 uppercase">
+                    {aiLevelLabel} AI
+                  </span>
+                )}
+              </div>
               <p className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
-                <MapPin className="h-3 w-3 text-amber-400" />
+                <MapPin className={`h-3 w-3 ${isAiTurn ? 'text-sky-400' : 'text-amber-400'}`} />
                 {activeTile?.name}
-                {timeLeft && (
+                {!isAiTurn && timeLeft && (
                   <>
                     <span>•</span>
                     <Clock className="h-3 w-3" /> {timeLeft}
@@ -209,48 +232,65 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
           </div>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          {canQuickSwitch && (
+        {isAiTurn ? (
+          isRolling ? (
+            <div className="mt-3 flex items-center justify-center gap-3 rounded-xl border border-sky-400/35 bg-slate-950/75 py-3">
+              <TactileDie value={state.lastDice?.die1 ?? 5} rolling size="sm" seedOffset={2} />
+              <TactileDie value={state.lastDice?.die2 ?? 4} rolling size="sm" seedOffset={5} />
+              <span className="animate-pulse text-xs font-bold text-sky-300">
+                {activePlayer.name} rolling…
+              </span>
+            </div>
+          ) : (
+            <div className="mt-2.5 flex items-center gap-2 rounded-xl border border-slate-700/70 bg-slate-950/55 px-3 py-2 text-[11px] text-slate-300">
+              <span className="h-2 w-2 animate-ping rounded-full bg-sky-400" />
+              <span>Playing automatically — your turn is coming right up!</span>
+            </div>
+          )
+        ) : (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {canQuickSwitch && (
+              <button
+                type="button"
+                id="card-switch-player-btn"
+                onClick={() => onSwitchToActive(activePlayer.id)}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/25"
+              >
+                <UserCheck className="h-3.5 w-3.5" /> Play as {activePlayer.name}
+              </button>
+            )}
+
+            {whatsappNudgeUrl && (
+              <a
+                href={whatsappNudgeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#25D366] px-3 py-2 text-xs font-extrabold text-slate-950 shadow-sm transition hover:brightness-110"
+              >
+                <MessageCircle className="h-3.5 w-3.5" />
+                WhatsApp {activePlayer.name}
+              </a>
+            )}
+
             <button
               type="button"
-              id="card-switch-player-btn"
-              onClick={() => onSwitchToActive(activePlayer.id)}
-              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/25"
+              onClick={onNudge}
+              className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-bold text-slate-200 transition hover:bg-slate-700"
             >
-              <UserCheck className="h-3.5 w-3.5" /> Play as {activePlayer.name}
+              <BellRing className="h-3.5 w-3.5 text-amber-400" /> Push Ping
             </button>
-          )}
 
-          {whatsappNudgeUrl && (
-            <a
-              href={whatsappNudgeUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#25D366] px-3 py-2 text-xs font-extrabold text-slate-950 shadow-sm transition hover:brightness-110"
-            >
-              <MessageCircle className="h-3.5 w-3.5" />
-              WhatsApp {activePlayer.name}
-            </a>
-          )}
-
-          <button
-            type="button"
-            onClick={onNudge}
-            className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-bold text-slate-200 transition hover:bg-slate-700"
-          >
-            <BellRing className="h-3.5 w-3.5 text-amber-400" /> Push Ping
-          </button>
-
-          {!isSpectator && (
-            <button
-              type="button"
-              onClick={onOpenTrade}
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-bold text-slate-200 transition hover:bg-slate-700"
-            >
-              <Handshake className="h-3.5 w-3.5 text-teal-400" /> Trade
-            </button>
-          )}
-        </div>
+            {!isSpectator && (
+              <button
+                type="button"
+                onClick={onOpenTrade}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-bold text-slate-200 transition hover:bg-slate-700"
+              >
+                <Handshake className="h-3.5 w-3.5 text-teal-400" /> Trade
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Collapsible Tube preview of YOUR next stops so waiting players stay engaged */}
         {viewingPlayer && !viewingPlayer.isBankrupt && (
@@ -543,6 +583,14 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
             </div>
           </div>
         </div>
+
+        {/* First Lap Before Buying notice */}
+        {rules.requireFirstLapBeforeBuying && (viewingPlayer.lapsCompleted ?? 0) < 1 && (
+          <div className="mt-2.5 flex items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/12 px-3 py-1.5 text-[11px] font-bold text-sky-200">
+            <span>🏁</span>
+            <span>Lap 1 warm-up — complete one full round past GO to unlock buying!</span>
+          </div>
+        )}
 
         {/* High-tension warning on 2 consecutive doubles */}
         {viewingPlayer.consecutiveDoubles === 2 && (

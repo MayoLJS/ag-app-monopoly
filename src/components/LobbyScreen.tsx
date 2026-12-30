@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ArrowRight,
   Bell,
+  Bot,
   Clock,
   Crown,
   KeyRound,
@@ -13,10 +14,11 @@ import {
   Users,
 } from 'lucide-react';
 import { listAvailableGames } from '../engine/gameRegistry';
-import { DEFAULT_MONOPOLY_RULES } from '../games/monopoly/monopolyEngine';
+import { AI_DIFFICULTY_META } from '../games/monopoly/aiEngine';
+import { FAMILY_DEFAULT_RULES } from '../games/monopoly/monopolyEngine';
 import type { MonopolyHouseRules, TurnTimerOption } from '../games/monopoly/types';
 import type { MonopolyRoom } from '../services/roomStorage';
-import type { UserProfile } from '../types/core';
+import type { AiDifficulty, UserProfile } from '../types/core';
 import { formatRelativeTime } from '../utils/formatters';
 
 interface LobbyScreenProps {
@@ -26,6 +28,12 @@ interface LobbyScreenProps {
   onOpenRoom: (roomId: string) => void;
   onJoinCode: (code: string) => Promise<boolean> | boolean;
   onCreateLobbyRoom: (name: string, rules: MonopolyHouseRules) => Promise<unknown>;
+  onCreateSoloAiRoom: (
+    name: string,
+    rules: MonopolyHouseRules,
+    aiDifficulty: AiDifficulty,
+    aiCount: number
+  ) => Promise<unknown>;
   onResetDemo: () => void;
   onImportJson: (json: string) => boolean;
 }
@@ -37,12 +45,17 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onOpenRoom,
   onJoinCode,
   onCreateLobbyRoom,
+  onCreateSoloAiRoom,
   onResetDemo,
   onImportJson,
 }) => {
+  const [createMode, setCreateMode] = useState<'family' | 'solo_ai'>('family');
   const [joinCode, setJoinCode] = useState('');
   const [roomName, setRoomName] = useState('Sunday Family Game');
-  const [rules, setRules] = useState<MonopolyHouseRules>(DEFAULT_MONOPOLY_RULES);
+  const [aiRoomName, setAiRoomName] = useState(`${currentUser.name} vs Serious AI`);
+  const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>('serious');
+  const [aiCount, setAiCount] = useState<number>(3);
+  const [rules, setRules] = useState<MonopolyHouseRules>(FAMILY_DEFAULT_RULES);
   const [creating, setCreating] = useState(false);
   const [joining, setJoining] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -50,10 +63,22 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
 
   const games = listAvailableGames();
 
+  const handleSelectAiDifficulty = (level: AiDifficulty) => {
+    const prevAuto = `${currentUser.name} vs ${AI_DIFFICULTY_META[aiDifficulty].label} AI`;
+    setAiDifficulty(level);
+    if (!aiRoomName.trim() || aiRoomName === prevAuto) {
+      setAiRoomName(`${currentUser.name} vs ${AI_DIFFICULTY_META[level].label} AI`);
+    }
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreating(true);
-    await onCreateLobbyRoom(roomName, rules);
+    if (createMode === 'solo_ai') {
+      await onCreateSoloAiRoom(aiRoomName, { ...rules, turnTimerHours: 0 }, aiDifficulty, aiCount);
+    } else {
+      await onCreateLobbyRoom(roomName, rules);
+    }
     setCreating(false);
   };
 
@@ -65,7 +90,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
     setJoining(false);
   };
 
-  const familyRooms = rooms.filter((r) => !r.isDemo);
+  const familyRooms = rooms.filter((r) => !r.isDemo && !r.isSoloAi);
+  const soloAiRooms = rooms.filter((r) => !r.isDemo && r.isSoloAi);
   const demoRoom = rooms.find((r) => r.isDemo);
 
   return (
@@ -290,6 +316,60 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                 )}
               </div>
 
+              {/* Private Solo vs AI Rooms */}
+              {soloAiRooms.length > 0 && (
+                <div className="mt-4 border-t border-slate-800 pt-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-violet-200">
+                      <Bot className="h-3.5 w-3.5 text-violet-400" />
+                      Your Solo vs AI Rooms ({soloAiRooms.length})
+                    </span>
+                    <span className="text-[10px] text-slate-500">Private to you</span>
+                  </div>
+                  <div className="mt-2.5 space-y-2">
+                    {soloAiRooms.map((room) => {
+                      const diffInfo =
+                        AI_DIFFICULTY_META[room.aiDifficulty ?? 'serious'];
+                      const activePlayer = room.state.players.find(
+                        (p) => p.id === room.state.turn.activePlayerId
+                      );
+                      return (
+                        <button
+                          key={room.id}
+                          type="button"
+                          onClick={() => onOpenRoom(room.id)}
+                          className="group w-full rounded-xl border border-violet-500/30 bg-violet-950/20 p-3 text-left transition hover:border-violet-400/70 hover:bg-violet-950/35"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-xs font-extrabold text-white group-hover:text-violet-200">
+                              {room.name}
+                            </span>
+                            <span className="shrink-0 rounded-full bg-violet-500/20 px-2 py-0.5 text-[10px] font-extrabold text-violet-200">
+                              {diffInfo.emoji} {diffInfo.label} AI
+                            </span>
+                          </div>
+                          <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-400">
+                            <span>
+                              Turn {room.state.turn.turnNumber}
+                              {room.rules.maxTurns && room.rules.maxTurns > 0
+                                ? `/${room.rules.maxTurns}`
+                                : ''}{' '}
+                              • {room.state.players.length} players
+                            </span>
+                            <span className="inline-flex items-center gap-1 font-bold text-violet-300">
+                              {activePlayer?.id === currentUser.id
+                                ? 'Your Roll'
+                                : `${activePlayer?.name}'s Turn`}{' '}
+                              <ArrowRight className="h-3 w-3" />
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Demo Sandbox Room */}
               {demoRoom && (
                 <div className="mt-4 border-t border-slate-800 pt-3">
@@ -325,15 +405,51 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             </section>
           </div>
 
-          {/* Right 6 cols: Start a New Family Room (Waiting Room Flow!) */}
+          {/* Right 6 cols: Start a New Family Room OR Solo vs AI Room */}
           <form
             onSubmit={handleCreate}
             className="slate-panel space-y-5 rounded-2xl border border-slate-700/70 p-5 lg:col-span-6"
           >
+            {/* Mode Switcher Tabs */}
+            <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-1">
+              <button
+                type="button"
+                id="mode-tab-family"
+                onClick={() => setCreateMode('family')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-extrabold transition ${
+                  createMode === 'family'
+                    ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                Family Room
+              </button>
+              <button
+                type="button"
+                id="mode-tab-solo-ai"
+                onClick={() => setCreateMode('solo_ai')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-extrabold transition ${
+                  createMode === 'solo_ai'
+                    ? 'bg-gradient-to-r from-violet-500 to-indigo-500 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Bot className="h-3.5 w-3.5" />
+                Solo vs AI
+              </button>
+            </div>
+
             <div className="border-b border-slate-800 pb-3">
-              <h2 className="text-base font-extrabold text-white">Start a New Family Game</h2>
+              <h2 className="text-base font-extrabold text-white">
+                {createMode === 'solo_ai'
+                  ? 'Play Solo Against AI Rivals'
+                  : 'Start a New Family Game'}
+              </h2>
               <p className="text-xs text-slate-400">
-                You&apos;ll get a 4-letter join code &amp; WhatsApp invite link so everyone joins with their own profile
+                {createMode === 'solo_ai'
+                  ? 'Opens a separate private room immediately — pick your AI level and start rolling right away!'
+                  : 'You\u2019ll get a 4-letter join code & WhatsApp invite link so everyone joins with their own profile'}
               </p>
             </div>
 
@@ -343,34 +459,111 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               </label>
               <input
                 type="text"
-                value={roomName}
-                onChange={(e) => setRoomName(e.target.value)}
+                value={createMode === 'solo_ai' ? aiRoomName : roomName}
+                onChange={(e) =>
+                  createMode === 'solo_ai'
+                    ? setAiRoomName(e.target.value)
+                    : setRoomName(e.target.value)
+                }
                 required
                 className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm font-semibold text-white focus:border-emerald-500 focus:outline-none"
               />
             </div>
 
-            <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5">
-              <div className="flex items-center gap-2.5">
-                <span
-                  style={{ borderColor: currentUser.color }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full border-2 bg-slate-950 text-sm"
-                >
-                  {currentUser.token}
-                </span>
+            {createMode === 'solo_ai' ? (
+              <div className="space-y-3">
                 <div>
-                  <p className="text-xs font-extrabold text-white">
-                    Hosting as {currentUser.name}
-                  </p>
-                  <p className="text-[10px] text-slate-400">
-                    Up to 5 more family members can join via code
-                  </p>
+                  <label className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+                    Choose AI Level
+                  </label>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                    {(['casual', 'serious', 'tycoon'] as AiDifficulty[]).map((level) => {
+                      const info = AI_DIFFICULTY_META[level];
+                      const selected = aiDifficulty === level;
+                      return (
+                        <button
+                          key={level}
+                          type="button"
+                          id={`ai-level-${level}-btn`}
+                          onClick={() => handleSelectAiDifficulty(level)}
+                          className={`rounded-xl border p-3 text-left transition ${
+                            selected
+                              ? level === 'tycoon'
+                                ? 'border-amber-400 bg-amber-500/15 ring-1 ring-amber-400/50'
+                                : level === 'serious'
+                                ? 'border-violet-400 bg-violet-500/15 ring-1 ring-violet-400/50'
+                                : 'border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400/50'
+                              : 'border-slate-800 bg-slate-900/70 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-base">{info.emoji}</span>
+                            <span
+                              className={`text-xs font-extrabold ${
+                                selected ? 'text-white' : 'text-slate-200'
+                              }`}
+                            >
+                              {info.label}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[10px] font-bold text-slate-300">
+                            {info.tagline}
+                          </p>
+                          <p className="mt-0.5 text-[10px] leading-snug text-slate-400">
+                            {info.description}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                    <Bot className="h-3.5 w-3.5 text-violet-400" />
+                    AI Opponents
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {([1, 2, 3] as const).map((cnt) => (
+                      <button
+                        key={cnt}
+                        type="button"
+                        onClick={() => setAiCount(cnt)}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                          aiCount === cnt
+                            ? 'bg-violet-500 text-white'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {cnt} AI ({cnt + 1}P)
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
-              <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                Host
-              </span>
-            </div>
+            ) : (
+              <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    style={{ borderColor: currentUser.color }}
+                    className="flex h-8 w-8 items-center justify-center rounded-full border-2 bg-slate-950 text-sm"
+                  >
+                    {currentUser.token}
+                  </span>
+                  <div>
+                    <p className="text-xs font-extrabold text-white">
+                      Hosting as {currentUser.name}
+                    </p>
+                    <p className="text-[10px] text-slate-400">
+                      Up to 5 more family members can join via code
+                    </p>
+                  </div>
+                </div>
+                <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                  Host
+                </span>
+              </div>
+            )}
 
             {/* House Rules Config */}
             <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/50 p-4">
@@ -386,7 +579,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                     type="button"
                     onClick={() =>
                       setRules({
-                        ...DEFAULT_MONOPOLY_RULES,
+                        ...FAMILY_DEFAULT_RULES,
                         turnTimerHours: rules.turnTimerHours,
                       })
                     }
@@ -423,6 +616,11 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
 
               <div className="grid gap-2.5 sm:grid-cols-2">
                 {[
+                  {
+                    key: 'requireFirstLapBeforeBuying' as const,
+                    title: '🏁 First Lap Before Buying',
+                    desc: 'Everyone goes round GO once before buying any street (fair & zero disputes)',
+                  },
                   {
                     key: 'expressStart' as const,
                     title: '⚡ Express Start (2 Starter Deeds)',
@@ -493,36 +691,47 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300">
-                  <Clock className="h-3.5 w-3.5 text-amber-400" />
-                  Turn Timer
-                </span>
-                <div className="flex items-center gap-1.5">
-                  {([0, 12, 24, 48] as TurnTimerOption[]).map((hrs) => (
-                    <button
-                      key={hrs}
-                      type="button"
-                      onClick={() => setRules({ ...rules, turnTimerHours: hrs })}
-                      className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
-                        rules.turnTimerHours === hrs
-                          ? 'bg-emerald-500 text-slate-950'
-                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                      }`}
-                    >
-                      {hrs === 0 ? 'None' : `${hrs}h`}
-                    </button>
-                  ))}
+              {createMode === 'family' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+                    <Clock className="h-3.5 w-3.5 text-amber-400" />
+                    Turn Timer
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {([0, 12, 24, 48] as TurnTimerOption[]).map((hrs) => (
+                      <button
+                        key={hrs}
+                        type="button"
+                        onClick={() => setRules({ ...rules, turnTimerHours: hrs })}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                          rules.turnTimerHours === hrs
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {hrs === 0 ? 'None' : `${hrs}h`}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             <button
               type="submit"
               disabled={creating}
-              className="w-full rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 py-3 text-sm font-extrabold text-slate-950 shadow-lg transition hover:from-emerald-400 hover:to-teal-400 disabled:opacity-50"
+              id="lobby-create-room-submit"
+              className={`w-full rounded-xl py-3 text-sm font-extrabold shadow-lg transition disabled:opacity-50 ${
+                createMode === 'solo_ai'
+                  ? 'bg-gradient-to-r from-violet-500 to-indigo-500 text-white hover:from-violet-400 hover:to-indigo-400'
+                  : 'bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 hover:from-emerald-400 hover:to-teal-400'
+              }`}
             >
-              {creating ? 'Opening Room...' : 'Create Room & Get Join Code'}
+              {creating
+                ? 'Setting up London Board...'
+                : createMode === 'solo_ai'
+                ? `${AI_DIFFICULTY_META[aiDifficulty].emoji} Start Solo vs ${AI_DIFFICULTY_META[aiDifficulty].label} AI (${aiCount + 1} Players)`
+                : 'Create Room & Get Join Code'}
             </button>
           </form>
         </div>

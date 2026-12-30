@@ -1,11 +1,15 @@
 export type GameId = 'monopoly' | (string & {});
 
+export type AiDifficulty = 'casual' | 'serious' | 'tycoon';
+
 export interface PlayerSetup {
   id: string;
   name: string;
   initials: string;
   token: string;
   color: string;
+  isAi?: boolean;
+  aiDifficulty?: AiDifficulty;
 }
 
 export interface PlayerBase extends PlayerSetup {
@@ -88,6 +92,8 @@ export interface GameRoom<TState = unknown, TRules = unknown> {
   status?: RoomStatus;
   hostId?: string;
   isDemo?: boolean;
+  isSoloAi?: boolean;
+  aiDifficulty?: AiDifficulty;
   lobbyPlayers?: PlayerSetup[];
   /** Optional sanitized international WhatsApp digits keyed by playerId for direct wa.me nudges */
   playerWhatsapp?: Record<string, string>;

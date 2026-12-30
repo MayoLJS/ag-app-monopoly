@@ -30,8 +30,15 @@ export const DEFAULT_MONOPOLY_RULES: MonopolyHouseRules = {
   auctionsEnabled: false,
   turnTimerHours: 24,
   evenBuildingRule: true,
+  requireFirstLapBeforeBuying: false,
   expressStart: false,
   maxTurns: 0,
+};
+
+/** Default house rules pre-selected when starting a new Family or Solo AI room */
+export const FAMILY_DEFAULT_RULES: MonopolyHouseRules = {
+  ...DEFAULT_MONOPOLY_RULES,
+  requireFirstLapBeforeBuying: true,
 };
 
 const STARTING_CASH = 1500;
@@ -442,6 +449,36 @@ function sendPlayerToJail(
   );
 }
 
+export function canPlayerBuyProperties(
+  player: MonopolyPlayer,
+  rules: MonopolyHouseRules
+): boolean {
+  if (!rules.requireFirstLapBeforeBuying) return true;
+  return (player.lapsCompleted ?? 0) >= 1;
+}
+
+function recordLapPassed(
+  player: MonopolyPlayer,
+  rules: MonopolyHouseRules,
+  events: ActivityEvent[]
+): void {
+  const prevLaps = player.lapsCompleted ?? 0;
+  player.lapsCompleted = prevLaps + 1;
+  if (rules.requireFirstLapBeforeBuying && prevLaps === 0) {
+    events.push(
+      makeEvent(
+        'system',
+        `🏁 ${player.name} completed Lap 1 around London — buying properties is now unlocked!`,
+        {
+          actorId: player.id,
+          tileId: 0,
+          meta: { kind: 'first_lap_unlocked' },
+        }
+      )
+    );
+  }
+}
+
 function drawAndApplyCard(
   state: MonopolyGameState,
   player: MonopolyPlayer,
@@ -625,6 +662,7 @@ function drawAndApplyCard(
             }
           )
         );
+        recordLapPassed(player, rules, events);
       } else {
         events.push(
           makeEvent('card', `${player.name} drew ${deckLabel}: "${card.title}".`, {
@@ -677,6 +715,9 @@ function drawAndApplyCard(
           }
         )
       );
+      if (passedGo) {
+        recordLapPassed(player, rules, events);
+      }
       resolveLanding(state, player, diceTotal, rules, events, card.effect.multiplier);
       break;
     }
@@ -745,12 +786,27 @@ function resolveLanding(
     case 'utility': {
       const prop = state.properties[tile.id];
       if (!prop || prop.ownerId === null) {
-        state.pendingDecision = {
-          kind: 'BUY_OR_PASS',
-          tileId: tile.id,
-          price: tile.price ?? 0,
-        };
-        state.turn.phase = 'POST_ROLL_ACTION';
+        if (!canPlayerBuyProperties(player, rules)) {
+          events.push(
+            makeEvent(
+              'system',
+              `🏁 ${player.name} passed through ${tile.name} (Lap 1) — go round GO once to unlock buying!`,
+              {
+                actorId: player.id,
+                tileId: tile.id,
+                meta: { kind: 'first_lap_lock', tileId: tile.id },
+              }
+            )
+          );
+          finishMovePhase(state, player);
+        } else {
+          state.pendingDecision = {
+            kind: 'BUY_OR_PASS',
+            tileId: tile.id,
+            price: tile.price ?? 0,
+          };
+          state.turn.phase = 'POST_ROLL_ACTION';
+        }
       } else if (prop.ownerId === player.id) {
         finishMovePhase(state, player);
       } else if (prop.isMortgaged) {
@@ -839,6 +895,7 @@ export function createInitialMonopolyState(
     jailTurns: 0,
     getOutOfJailCards: 0,
     consecutiveDoubles: 0,
+    lapsCompleted: 0,
     isBankrupt: false,
     lastActiveAt: now,
   }));
@@ -907,12 +964,15 @@ export function createInitialMonopolyState(
 
   const turnCapNote =
     rules.maxTurns && rules.maxTurns > 0 ? ` (${rules.maxTurns}-turn Timed Tycoon)` : '';
+  const firstLapNote = rules.requireFirstLapBeforeBuying
+    ? ' 🏁 First Lap rule active: everyone goes round GO once before buying!'
+    : '';
   const initialEvents: ActivityEvent[] = [
     makeEvent(
       'system',
       `New London game started${turnCapNote} with ${monoPlayers.map((p) => p.name).join(', ')}. ${
         firstPlayer?.name ?? 'Player 1'
-      } rolls first!`
+      } rolls first!${firstLapNote}`
     ),
   ];
 
@@ -1138,6 +1198,7 @@ export function reduceMonopolyState(
             }
           )
         );
+        recordLapPassed(player, rules, events);
       } else {
         events.push(
           makeEvent(

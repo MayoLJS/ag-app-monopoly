@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { getGameAdapter } from '../../engine/gameRegistry';
 import type { PlayerSetup } from '../../types/core';
+import { buildAiOpponents, chooseNextAiAction } from './aiEngine';
 import { BOARD_TILE_MAP, LONDON_BOARD_TILES } from './boardData';
 import { createDemoFamilyRoom } from './demoGame';
 import {
   calculateRent,
+  canPlayerBuyProperties,
   createInitialMonopolyState,
   DEFAULT_MONOPOLY_RULES,
   getOwnedTileIds,
@@ -350,3 +352,128 @@ describe('Debt Resolution, Bankruptcy & Async Trades', () => {
     expect(fairness.verdict).toBe('balanced');
   });
 });
+
+describe('First Lap Before Buying House Rule', () => {
+  it('blocks buying unowned streets on Lap 1 and unlocks buying as soon as player passes GO', () => {
+    const { state: s0, rules } = setupGame({ requireFirstLapBeforeBuying: true });
+    expect(canPlayerBuyProperties(s0.players[0], rules)).toBe(false);
+
+    // Roll 1 + 2 = 3 (Whitechapel Road) on Lap 1 -> cannot buy yet!
+    const r1 = reduceMonopolyState(
+      s0,
+      { type: 'ROLL_DICE', playerId: 'p1', forcedDice: [1, 2] },
+      rules
+    );
+    expect(r1.error).toBeUndefined();
+    expect(r1.state.players[0].position).toBe(3);
+    expect(r1.state.players[0].lapsCompleted).toBe(0);
+    expect(r1.state.pendingDecision).toBeNull();
+    expect(r1.state.turn.phase).toBe('TURN_COMPLETE');
+    expect(r1.events.some((e) => e.message.includes('Lap 1'))).toBe(true);
+
+    // Advance player near GO (tile 38) and roll 2 + 3 = 5 -> passes GO onto tile 3 (Whitechapel Road)
+    r1.state.players[0].position = 38;
+    r1.state.turn.phase = 'ROLL_REQUIRED';
+    const r2 = reduceMonopolyState(
+      r1.state,
+      { type: 'ROLL_DICE', playerId: 'p1', forcedDice: [2, 3] },
+      rules
+    );
+    expect(r2.error).toBeUndefined();
+    expect(r2.state.players[0].lapsCompleted).toBe(1);
+    expect(canPlayerBuyProperties(r2.state.players[0], rules)).toBe(true);
+    expect(r2.state.turn.phase).toBe('POST_ROLL_ACTION');
+    expect(r2.state.pendingDecision?.tileId).toBe(3);
+    expect(r2.events.some((e) => e.message.includes('buying properties is now unlocked'))).toBe(true);
+  });
+});
+
+describe('Solo vs AI Engine (Casual, Serious, Tycoon)', () => {
+  it('generates distinct AI opponents without colliding with human token or colour', () => {
+    const human: PlayerSetup = {
+      id: 'u-1',
+      name: 'Arthur',
+      initials: 'AR',
+      token: '🎩',
+      color: '#3b82f6',
+    };
+    const rivals = buildAiOpponents(human, 3, 'tycoon');
+    expect(rivals).toHaveLength(3);
+    for (const ai of rivals) {
+      expect(ai.isAi).toBe(true);
+      expect(ai.aiDifficulty).toBe('tycoon');
+      expect(ai.token).not.toBe(human.token);
+      expect(ai.color.toLowerCase()).not.toBe(human.color.toLowerCase());
+      expect(ai.name.toLowerCase()).not.toBe('arthur');
+    }
+  });
+
+  it('plays a complete AI turn (roll -> buy -> build -> end turn) and respects Casual vs Tycoon trade standards', () => {
+    const human: PlayerSetup = {
+      id: 'u-human',
+      name: 'Mayo',
+      initials: 'MY',
+      token: '👑',
+      color: '#10b981',
+    };
+    const rivals = buildAiOpponents(human, 2, 'tycoon');
+    const rules: MonopolyHouseRules = {
+      ...DEFAULT_MONOPOLY_RULES,
+      requireFirstLapBeforeBuying: false,
+    };
+    const { state: s0 } = createInitialMonopolyState([human, ...rivals], rules);
+
+    // Move turn to AI 1 and give it a completed Orange set so it builds after rolling
+    s0.turn.activePlayerId = rivals[0].id;
+    s0.properties[16].ownerId = rivals[0].id;
+    s0.properties[18].ownerId = rivals[0].id;
+    s0.properties[19].ownerId = rivals[0].id;
+
+    // Step 1: AI chooses ROLL_DICE
+    const step1 = chooseNextAiAction(s0, rules, 'tycoon');
+    expect(step1?.decision.action.type).toBe('ROLL_DICE');
+
+    // Roll onto Whitechapel Road (tile 3, £60) -> Tycoon buys it!
+    const afterRoll = reduceMonopolyState(
+      s0,
+      { type: 'ROLL_DICE', playerId: rivals[0].id, forcedDice: [1, 2] },
+      rules
+    );
+    const step2 = chooseNextAiAction(afterRoll.state, rules, 'tycoon');
+    expect(step2?.decision.action.type).toBe('BUY_PROPERTY');
+
+    const afterBuy = reduceMonopolyState(afterRoll.state, step2!.decision.action, rules);
+    // Tycoon should aggressively build on its Orange monopoly before ending turn!
+    const step3 = chooseNextAiAction(afterBuy.state, rules, 'tycoon');
+    expect(step3?.decision.action.type).toBe('BUILD_HOUSE');
+
+    // Trade discipline check: slightly lopsided offer favouring human (gives £100 for £140 street)
+    // Casual accepts generous/slightly light deals (~42% meter), Tycoon declines!
+    afterBuy.state.properties[11].ownerId = rivals[0].id; // Pall Mall (£140)
+    const proposed = reduceMonopolyState(
+      afterBuy.state,
+      {
+        type: 'PROPOSE_TRADE',
+        fromPlayerId: human.id,
+        toPlayerId: rivals[0].id,
+        offerTileIds: [],
+        offerCash: 100,
+        offerJailCards: 0,
+        requestTileIds: [11],
+        requestCash: 0,
+        requestJailCards: 0,
+      },
+      rules
+    );
+    expect(proposed.error).toBeUndefined();
+
+    const tycoonResp = chooseNextAiAction(proposed.state, rules, 'tycoon');
+    expect(tycoonResp?.decision.action.type).toBe('DECLINE_TRADE');
+
+    // Switch AI difficulty to casual -> same offer (~42% meter) is accepted!
+    proposed.state.players[1].aiDifficulty = 'casual';
+    const casualResp = chooseNextAiAction(proposed.state, rules, 'casual');
+    expect(casualResp?.decision.action.type).toBe('ACCEPT_TRADE');
+  });
+});
+

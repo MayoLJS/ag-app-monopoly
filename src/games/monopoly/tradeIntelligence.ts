@@ -1,5 +1,5 @@
-import { BOARD_TILE_MAP, COLOR_GROUP_META, STREET_COLOR_GROUPS } from './boardData';
-import { getOwnedTileIds, hasHousesInGroup } from './monopolyEngine';
+import { BOARD_TILE_MAP, COLOR_GROUP_META, STREET_COLOR_GROUPS } from './boardData.js';
+import { getOwnedTileIds, hasHousesInGroup } from './monopolyEngine.js';
 import type { ColorGroup, MonopolyGameState } from './types';
 
 export interface TradeDraftInput {

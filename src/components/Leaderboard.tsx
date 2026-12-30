@@ -12,6 +12,7 @@ import { AnimatedCurrency } from './AnimatedCurrency';
 interface LeaderboardProps {
   state: MonopolyGameState;
   viewingPlayerId: string;
+  requireFirstLapBeforeBuying?: boolean;
   onSelectPlayer: (playerId: string) => void;
   onQuickTradeWith: (playerId: string) => void;
 }
@@ -19,6 +20,7 @@ interface LeaderboardProps {
 export const Leaderboard: React.FC<LeaderboardProps> = ({
   state,
   viewingPlayerId,
+  requireFirstLapBeforeBuying = false,
   onSelectPlayer,
   onQuickTradeWith,
 }) => {
@@ -57,6 +59,7 @@ export const Leaderboard: React.FC<LeaderboardProps> = ({
         {playersSorted.map((player) => {
           const isActive = player.id === state.turn.activePlayerId && !player.isBankrupt;
           const isViewing = player.id === viewingPlayerId;
+          const isOnFirstLap = requireFirstLapBeforeBuying && (player.lapsCompleted ?? 0) < 1;
           const ownedIds = getOwnedTileIds(state, player.id);
           const netWorth = getPlayerNetWorth(state, player.id);
           const pendingIncomingTrades = state.trades.filter(
@@ -108,13 +111,26 @@ export const Leaderboard: React.FC<LeaderboardProps> = ({
                   </div>
 
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1">
                       <span className="truncate text-sm font-bold text-white">
                         {player.name}
                       </span>
                       {isViewing && (
                         <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-bold text-sky-300 uppercase">
                           You
+                        </span>
+                      )}
+                      {player.isAi && (
+                        <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[9px] font-bold text-violet-300 uppercase">
+                          {player.aiDifficulty ?? 'AI'}
+                        </span>
+                      )}
+                      {isOnFirstLap && !player.isBankrupt && (
+                        <span
+                          title="Must complete Lap 1 past GO before buying properties"
+                          className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-300"
+                        >
+                          🏁 Lap 1
                         </span>
                       )}
                     </div>
