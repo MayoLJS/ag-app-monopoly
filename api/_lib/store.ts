@@ -205,6 +205,18 @@ export function resolveVersionedRoomWrite(
   };
 }
 
+function normalizeStoredRoom(room: StoredRoom): StoredRoom {
+  const isLegacyDemo = room.code.toUpperCase() === 'LNDN' || room.id === 'room-demo-sunday';
+  if (room.isDemo === undefined || !room.status) {
+    return {
+      ...room,
+      isDemo: room.isDemo ?? isLegacyDemo,
+      status: room.status ?? 'active',
+    };
+  }
+  return room;
+}
+
 export async function readRoom(rawCode: string): Promise<StoredRoom | null> {
   const code = normalizeCode(rawCode);
   if (!code) return null;
@@ -217,16 +229,17 @@ export async function readRoom(rawCode: string): Promise<StoredRoom | null> {
 
     if (driver === 'upstash-redis') {
       const data = await getRedis().get<StoredRoom>(`${ROOM_PREFIX}${code}`);
-      room = data ?? null;
+      room = data ? normalizeStoredRoom(data) : null;
     } else if (driver === 'vercel-blob') {
       const pathname = `${BLOB_PREFIX}${code}.json`;
       const result = await blobGet(pathname, { access: 'private', useCache: false });
       if (result && result.statusCode === 200 && result.stream) {
         const text = await streamToText(result.stream);
-        room = JSON.parse(text) as StoredRoom;
+        room = normalizeStoredRoom(JSON.parse(text) as StoredRoom);
       }
     } else {
-      room = memoryStore.get(code) ?? null;
+      const raw = memoryStore.get(code) ?? null;
+      room = raw ? normalizeStoredRoom(raw) : null;
     }
 
     metric('rooms.read', 1, { provider: driver, outcome: room ? 'hit' : 'miss' });
@@ -330,6 +343,7 @@ export async function listRooms(): Promise<StoredRoom[]> {
       rooms = Array.from(memoryStore.values());
     }
 
+    rooms = rooms.map(normalizeStoredRoom);
     rooms.sort(
       (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
     );

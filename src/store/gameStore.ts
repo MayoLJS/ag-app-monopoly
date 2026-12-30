@@ -156,7 +156,13 @@ export function useGameStore() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const upsertLocalRoom = useCallback((room: MonopolyRoom) => {
+  const upsertLocalRoom = useCallback((rawRoom: MonopolyRoom) => {
+    const isLegacyDemo =
+      rawRoom.code.toUpperCase() === 'LNDN' || rawRoom.id === 'room-demo-sunday';
+    const room: MonopolyRoom =
+      rawRoom.isDemo === undefined || !rawRoom.status
+        ? { ...rawRoom, isDemo: rawRoom.isDemo ?? isLegacyDemo, status: rawRoom.status ?? 'active' }
+        : rawRoom;
     roomStorage.saveRoom(room);
     setRooms((prev) => {
       const idx = prev.findIndex((r) => r.id === room.id || r.code === room.code);
