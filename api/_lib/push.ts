@@ -1,5 +1,5 @@
 import { metric } from '@vercel/functions';
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 import { getProfileById, saveProfile } from './profiles.js';
 
 let configured = false;
