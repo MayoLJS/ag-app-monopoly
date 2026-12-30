@@ -7,6 +7,17 @@ export interface StoredRoom {
   code: string;
   name: string;
   gameId: string;
+  status?: 'waiting' | 'active' | 'finished';
+  hostId?: string;
+  isDemo?: boolean;
+  lobbyPlayers?: Array<{
+    id: string;
+    name: string;
+    initials: string;
+    token: string;
+    color: string;
+  }>;
+  playerWhatsapp?: Record<string, string>;
   createdAt: string;
   updatedAt: string;
   rules: unknown;

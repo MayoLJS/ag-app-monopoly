@@ -28,6 +28,8 @@ interface ChatStreamProps {
   activityLog: ActivityEvent[];
   chatMessages: ChatMessage[];
   viewingPlayerId: string;
+  isDemo: boolean;
+  whatsappNudgeUrl: string | null;
   isRolling: boolean;
   onAction: (action: MonopolyAction) => { ok: boolean; error?: string };
   onToggleReaction: (targetKind: 'event' | 'chat', itemId: string, emoji: string) => void;
@@ -45,6 +47,8 @@ export const ChatStream: React.FC<ChatStreamProps> = ({
   activityLog,
   chatMessages,
   viewingPlayerId,
+  isDemo,
+  whatsappNudgeUrl,
   isRolling,
   onAction,
   onToggleReaction,
@@ -203,6 +207,8 @@ export const ChatStream: React.FC<ChatStreamProps> = ({
             state={state}
             rules={rules}
             viewingPlayerId={viewingPlayerId}
+            isDemo={isDemo}
+            whatsappNudgeUrl={whatsappNudgeUrl}
             isRolling={isRolling}
             onAction={onAction}
             onSwitchToActive={onSwitchToActive}

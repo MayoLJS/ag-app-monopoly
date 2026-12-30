@@ -1,5 +1,10 @@
 import type { GameRoom } from '../types/core';
-import type { MonopolyGameState, MonopolyHouseRules } from '../games/monopoly/types';
+import type {
+  MonopolyAction,
+  MonopolyGameState,
+  MonopolyHouseRules,
+} from '../games/monopoly/types';
+import { getAuthHeaders } from './authService';
 
 export type MonopolyRoom = GameRoom<MonopolyGameState, MonopolyHouseRules>;
 
@@ -14,10 +19,18 @@ export interface CloudRoomFetchResult {
   driver?: string;
 }
 
+export interface CloudMutationResponse {
+  room?: MonopolyRoom;
+  pushSent?: number;
+  driver?: string;
+  error?: string;
+  httpStatus?: number;
+}
+
 /**
- * Clean persistence interface backed by localStorage for instant optimistic
- * updates plus /api/rooms serverless sync (Vercel Private Blob / Upstash Redis)
- * so the whole family plays live across phones.
+ * Hybrid persistence service backed by localStorage for instant caching
+ * plus authenticated /api/rooms serverless endpoints (Vercel Private Blob / Upstash Redis)
+ * enforcing server-side turn locks and Web Push notifications.
  */
 export interface RoomStorageService {
   readonly driverName: string;
@@ -30,23 +43,47 @@ export interface RoomStorageService {
   fetchCloudRooms(): Promise<CloudRoomsResponse | null>;
   fetchCloudRoom(code: string, since?: string): Promise<CloudRoomFetchResult | null>;
   pushCloudRoom(room: MonopolyRoom): Promise<{ room: MonopolyRoom; driver?: string } | null>;
+  createCloudLobby(
+    name: string,
+    rules: MonopolyHouseRules
+  ): Promise<CloudMutationResponse | null>;
+  postRoomAction(
+    code: string,
+    payload:
+      | { action: 'join' | 'leave' | 'start' }
+      | { action: 'game_action'; gameAction: MonopolyAction }
+      | { action: 'chat'; text: string; demoActorId?: string }
+      | {
+          action: 'react';
+          targetKind: 'event' | 'chat';
+          itemId: string;
+          emoji: string;
+          demoActorId?: string;
+        }
+      | { action: 'nudge'; demoActorId?: string }
+  ): Promise<CloudMutationResponse | null>;
 }
 
 const STORAGE_KEY = 'family-tycoon:rooms:v1';
 
-async function safeJsonFetch<T>(url: string, init?: RequestInit): Promise<T | null> {
+async function safeJsonFetch<T>(
+  url: string,
+  init?: RequestInit
+): Promise<{ ok: boolean; status: number; data: T } | null> {
   try {
     const res = await fetch(url, {
       ...init,
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
+        ...getAuthHeaders(),
         ...(init?.headers ?? {}),
       },
     });
     const contentType = res.headers.get('content-type') ?? '';
     if (!contentType.includes('application/json')) return null;
-    if (!res.ok) return null;
-    return (await res.json()) as T;
+    const data = (await res.json()) as T;
+    return { ok: res.ok, status: res.status, data };
   } catch {
     return null;
   }
@@ -109,23 +146,65 @@ class HybridRoomStorageService implements RoomStorageService {
   }
 
   async fetchCloudRooms(): Promise<CloudRoomsResponse | null> {
-    return safeJsonFetch<CloudRoomsResponse>('/api/rooms');
+    const res = await safeJsonFetch<CloudRoomsResponse>('/api/rooms');
+    return res?.ok ? res.data : null;
   }
 
   async fetchCloudRoom(code: string, since?: string): Promise<CloudRoomFetchResult | null> {
     const cleanCode = encodeURIComponent(code.trim().toUpperCase());
     const qs = since ? `?since=${encodeURIComponent(since)}` : '';
-    return safeJsonFetch<CloudRoomFetchResult>(`/api/rooms/${cleanCode}${qs}`);
+    const res = await safeJsonFetch<CloudRoomFetchResult>(`/api/rooms/${cleanCode}${qs}`);
+    return res?.ok ? res.data : null;
   }
 
   async pushCloudRoom(
     room: MonopolyRoom
   ): Promise<{ room: MonopolyRoom; driver?: string } | null> {
     const cleanCode = encodeURIComponent(room.code.trim().toUpperCase());
-    return safeJsonFetch<{ room: MonopolyRoom; driver?: string }>(`/api/rooms/${cleanCode}`, {
-      method: 'PUT',
-      body: JSON.stringify({ room }),
+    const res = await safeJsonFetch<{ room: MonopolyRoom; driver?: string }>(
+      `/api/rooms/${cleanCode}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ room }),
+      }
+    );
+    return res?.ok ? res.data : null;
+  }
+
+  async createCloudLobby(
+    name: string,
+    rules: MonopolyHouseRules
+  ): Promise<CloudMutationResponse | null> {
+    const res = await safeJsonFetch<CloudMutationResponse>('/api/rooms', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'create_lobby', name, rules }),
     });
+    if (!res) return null;
+    return { ...res.data, httpStatus: res.status };
+  }
+
+  async postRoomAction(
+    code: string,
+    payload:
+      | { action: 'join' | 'leave' | 'start' }
+      | { action: 'game_action'; gameAction: MonopolyAction }
+      | { action: 'chat'; text: string; demoActorId?: string }
+      | {
+          action: 'react';
+          targetKind: 'event' | 'chat';
+          itemId: string;
+          emoji: string;
+          demoActorId?: string;
+        }
+      | { action: 'nudge'; demoActorId?: string }
+  ): Promise<CloudMutationResponse | null> {
+    const cleanCode = encodeURIComponent(code.trim().toUpperCase());
+    const res = await safeJsonFetch<CloudMutationResponse>(`/api/rooms/${cleanCode}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (!res) return null;
+    return { ...res.data, httpStatus: res.status };
   }
 }
 

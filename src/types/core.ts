@@ -63,11 +63,34 @@ export interface TurnState<TPhase extends string = string> {
   turnDeadlineAt: string | null;
 }
 
+export interface PublicProfileSummary {
+  id: string;
+  name: string;
+  initials: string;
+  token: string;
+  color: string;
+  hasPush?: boolean;
+}
+
+export interface UserProfile extends PublicProfileSummary {
+  whatsappNumber?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type RoomStatus = 'waiting' | 'active' | 'finished';
+
 export interface GameRoom<TState = unknown, TRules = unknown> {
   id: string;
   code: string;
   name: string;
   gameId: GameId;
+  status?: RoomStatus;
+  hostId?: string;
+  isDemo?: boolean;
+  lobbyPlayers?: PlayerSetup[];
+  /** Optional sanitized international WhatsApp digits keyed by playerId for direct wa.me nudges */
+  playerWhatsapp?: Record<string, string>;
   createdAt: string;
   updatedAt: string;
   rules: TRules;

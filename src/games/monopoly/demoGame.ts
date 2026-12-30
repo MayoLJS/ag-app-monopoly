@@ -65,6 +65,8 @@ export function createDemoFamilyRoom(): MonopolyRoom {
     code: 'LNDN',
     name: 'Sunday Family Game',
     gameId: 'monopoly',
+    status: 'active',
+    isDemo: true,
     createdAt: hoursAgo(86),
     updatedAt: hoursAgo(1.2),
     rules: {

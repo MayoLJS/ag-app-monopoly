@@ -12,6 +12,7 @@ import {
   KeyRound,
   Lock,
   MapPin,
+  MessageCircle,
   Plus,
   Trophy,
   UserCheck,
@@ -29,6 +30,8 @@ interface ActiveTurnCardProps {
   state: MonopolyGameState;
   rules: MonopolyHouseRules;
   viewingPlayerId: string;
+  isDemo: boolean;
+  whatsappNudgeUrl: string | null;
   isRolling: boolean;
   onAction: (action: MonopolyAction) => { ok: boolean; error?: string };
   onSwitchToActive: (playerId: string) => void;
@@ -42,6 +45,8 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
   state,
   rules,
   viewingPlayerId,
+  isDemo,
+  whatsappNudgeUrl,
   isRolling,
   onAction,
   onSwitchToActive,
@@ -80,6 +85,7 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
     const myBid = state.pendingAuction.bids[viewingPlayerId];
     const bidsIn = Object.keys(state.pendingAuction.bids).length;
     const totalEligible = state.pendingAuction.eligiblePlayerIds.length;
+    const isEligible = state.pendingAuction.eligiblePlayerIds.includes(viewingPlayerId);
 
     return (
       <div className="animate-card-reveal mx-auto w-full max-w-md overflow-hidden rounded-2xl border-2 border-amber-400/70 bg-[#152033] shadow-2xl">
@@ -103,7 +109,9 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
             Standard price {formatCurrency(tile?.price ?? 0)} • Highest sealed bid wins!
           </p>
 
-          {myBid ? (
+          {!isEligible ? (
+            <p className="mt-3 text-xs text-slate-400">Spectating active family auction.</p>
+          ) : myBid ? (
             <div className="mt-3 flex items-center justify-between rounded-xl border border-slate-700 bg-slate-900/80 px-3 py-2.5 text-xs">
               <span className="text-slate-300">
                 Your sealed bid:{' '}
@@ -159,9 +167,11 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
     );
   }
 
-  // 3. Not your turn — sleek waiting status card with quick Nudge & Switch
+  // 3. Not your turn — sleek waiting status card with WhatsApp Nudge + Push Ping (locked in real games!)
   if (!isMyTurn && activePlayer) {
     const activeTile = BOARD_TILE_MAP[activePlayer.position];
+    const isSpectator = !isDemo && !viewingPlayer;
+
     return (
       <div className="animate-card-reveal mx-auto w-full max-w-md rounded-2xl border border-amber-500/35 bg-gradient-to-br from-[#1d2536] to-[#131b2b] p-3.5 shadow-lg">
         <div className="flex items-center justify-between gap-2">
@@ -174,7 +184,9 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
             </span>
             <div className="min-w-0">
               <p className="truncate text-xs font-extrabold text-amber-200">
-                Waiting on {activePlayer.name}&apos;s turn
+                {isSpectator
+                  ? `Spectating • ${activePlayer.name}'s turn`
+                  : `Waiting on ${activePlayer.name}'s turn`}
               </p>
               <p className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
                 <MapPin className="h-3 w-3 text-amber-400" />
@@ -189,21 +201,37 @@ export const ActiveTurnCard: React.FC<ActiveTurnCardProps> = ({
             </div>
           </div>
         </div>
-        <div className="mt-3 flex items-center gap-2">
-          <button
-            type="button"
-            id="card-switch-player-btn"
-            onClick={() => onSwitchToActive(activePlayer.id)}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/25"
-          >
-            <UserCheck className="h-3.5 w-3.5" /> Play as {activePlayer.name}
-          </button>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {isDemo && (
+            <button
+              type="button"
+              id="card-switch-player-btn"
+              onClick={() => onSwitchToActive(activePlayer.id)}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/25"
+            >
+              <UserCheck className="h-3.5 w-3.5" /> Play as {activePlayer.name}
+            </button>
+          )}
+
+          {whatsappNudgeUrl && (
+            <a
+              href={whatsappNudgeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#25D366] px-3 py-2 text-xs font-extrabold text-slate-950 shadow-sm transition hover:brightness-110"
+            >
+              <MessageCircle className="h-3.5 w-3.5" />
+              Nudge {activePlayer.name} on WhatsApp
+            </a>
+          )}
+
           <button
             type="button"
             onClick={onNudge}
-            className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-bold text-slate-200 transition hover:bg-slate-700"
+            className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-bold text-slate-200 transition hover:bg-slate-700"
           >
-            <BellRing className="h-3.5 w-3.5 text-amber-400" /> Nudge
+            <BellRing className="h-3.5 w-3.5 text-amber-400" /> Push Ping
           </button>
         </div>
       </div>

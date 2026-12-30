@@ -12,7 +12,7 @@ import {
   COLOR_GROUP_META,
   COMMUNITY_CHEST_CARDS,
   LONDON_BOARD_TILES,
-} from './boardData';
+} from './boardData.js';
 import type {
   ColorGroup,
   MonopolyAction,

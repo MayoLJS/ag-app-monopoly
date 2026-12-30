@@ -6,8 +6,23 @@ import type {
   MonopolyGameState,
   MonopolyHouseRules,
 } from '../games/monopoly/types';
+import {
+  fetchAuthState,
+  loginFamilyProfile,
+  logoutFamilyProfile,
+  registerFamilyProfile,
+  removePushSubscriptionFromServer,
+  savePushSubscriptionToServer,
+  updateFamilyProfile,
+} from '../services/authService';
 import { roomStorage, type MonopolyRoom } from '../services/roomStorage';
-import type { ChatMessage, PlayerSetup } from '../types/core';
+import type {
+  ChatMessage,
+  PlayerSetup,
+  PublicProfileSummary,
+  UserProfile,
+} from '../types/core';
+import { subscribeBrowserToPush } from '../utils/whatsapp';
 
 function generateRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -59,29 +74,37 @@ export function useGameStore() {
     return [demo];
   });
 
+  const [invitedRoomCode] = useState<string | null>(() => getInitialRoomCodeFromUrl());
   const [activeRoomId, setActiveRoomId] = useState<string | null>(() => {
     const urlCode = getInitialRoomCodeFromUrl();
-    const existing = roomStorage.listRooms();
+    if (urlCode === 'LNDN') return 'room-demo-sunday';
     if (urlCode) {
+      const existing = roomStorage.listRooms();
       const match = existing.find((r) => r.code.toUpperCase() === urlCode);
       if (match) return match.id;
     }
-    return existing[0]?.id ?? 'room-demo-sunday';
+    return null;
   });
 
-  const activeRoom = rooms.find((r) => r.id === activeRoomId) ?? null;
+  const [demoGuestMode, setDemoGuestMode] = useState<boolean>(
+    () => getInitialRoomCodeFromUrl() === 'LNDN'
+  );
 
-  const [viewingPlayerId, setViewingPlayerId] = useState<string>(() => {
-    const existing = roomStorage.listRooms();
-    const first = existing[0];
-    return first?.state.turn.activePlayerId ?? 'p-sarah';
-  });
+  // Auth & Family Profile state
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [profilesSummary, setProfilesSummary] = useState<PublicProfileSummary[]>([]);
+  const [vapidPublicKey, setVapidPublicKey] = useState<string | null>(null);
+
+  // Only used inside the LNDN Demo Sandbox
+  const [demoViewingPlayerId, setDemoViewingPlayerId] = useState<string>('p-sarah');
 
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('connecting');
   const [syncDriver, setSyncDriver] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastNotice | null>(null);
 
   const isPushingRef = useRef(false);
+  const activeRoom = rooms.find((r) => r.id === activeRoomId) ?? null;
 
   const showToast = useCallback(
     (message: string, tone: ToastNotice['tone'] = 'info') => {
@@ -93,15 +116,9 @@ export function useGameStore() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 4000);
+    const timer = window.setTimeout(() => setToast(null), 4200);
     return () => window.clearTimeout(timer);
   }, [toast]);
-
-  // Derive valid viewingPlayerId during render instead of syncing in an effect
-  const effectiveViewingPlayerId =
-    activeRoom && activeRoom.state.players.some((p) => p.id === viewingPlayerId)
-      ? viewingPlayerId
-      : activeRoom?.state.turn.activePlayerId ?? viewingPlayerId;
 
   const upsertLocalRoom = useCallback((room: MonopolyRoom) => {
     roomStorage.saveRoom(room);
@@ -116,48 +133,58 @@ export function useGameStore() {
     });
   }, []);
 
-  const persistRoom = useCallback(
-    (updatedRoom: MonopolyRoom) => {
-      const stamped: MonopolyRoom = {
-        ...updatedRoom,
-        updatedAt: new Date().toISOString(),
-      };
-      upsertLocalRoom(stamped);
+  // Derive strict viewingPlayerId:
+  // - In real family rooms: ALWAYS locked to your signed-in profile ID (cannot play as others!)
+  // - In Demo Sandbox (LNDN): allows pass-and-play switching for exploration
+  const effectiveViewingPlayerId = (() => {
+    if (!activeRoom) return currentUser?.id ?? demoViewingPlayerId;
+    if (!activeRoom.isDemo && currentUser) {
+      return currentUser.id;
+    }
+    if (activeRoom.state.players.some((p) => p.id === demoViewingPlayerId)) {
+      return demoViewingPlayerId;
+    }
+    return activeRoom.state.turn.activePlayerId;
+  })();
 
-      isPushingRef.current = true;
-      void roomStorage.pushCloudRoom(stamped).then((res) => {
-        isPushingRef.current = false;
-        if (res?.room) {
-          setSyncStatus('synced');
-          if (res.driver) setSyncDriver(res.driver);
-          upsertLocalRoom(res.room);
-        }
-      });
+  const setViewingPlayerId = useCallback(
+    (nextId: string) => {
+      if (activeRoom && !activeRoom.isDemo) {
+        showToast('Turns are locked to your signed-in family profile!', 'warning');
+        return;
+      }
+      setDemoViewingPlayerId(nextId);
     },
-    [upsertLocalRoom, setSyncStatus, setSyncDriver]
+    [activeRoom, showToast]
   );
 
-  // Initial cloud bootstrap + URL ?room=CODE deep-link hydration
+  // Bootstrap auth + cloud rooms + ?room=CODE invite deep-link
   useEffect(() => {
     let cancelled = false;
 
-    async function bootstrapCloud() {
-      const urlCode = getInitialRoomCodeFromUrl();
+    async function bootstrap() {
+      const [auth, cloudList] = await Promise.all([
+        fetchAuthState(),
+        roomStorage.fetchCloudRooms(),
+      ]);
+      if (cancelled) return;
 
-      if (urlCode) {
-        const fetched = await roomStorage.fetchCloudRoom(urlCode);
-        if (cancelled) return;
-        if (fetched?.room) {
+      setCurrentUser(auth.profile);
+      setProfilesSummary(auth.profilesSummary);
+      setVapidPublicKey(auth.vapidPublicKey);
+      setAuthReady(true);
+
+      if (invitedRoomCode) {
+        const fetched = await roomStorage.fetchCloudRoom(invitedRoomCode);
+        if (!cancelled && fetched?.room) {
           setSyncStatus('synced');
           if (fetched.driver) setSyncDriver(fetched.driver);
           upsertLocalRoom(fetched.room);
-          setActiveRoomId(fetched.room.id);
-          setViewingPlayerId(fetched.room.state.turn.activePlayerId);
+          if (auth.profile || fetched.room.isDemo) {
+            setActiveRoomId(fetched.room.id);
+          }
         }
       }
-
-      const cloudList = await roomStorage.fetchCloudRooms();
-      if (cancelled) return;
 
       if (!cloudList) {
         setSyncStatus('local');
@@ -168,12 +195,9 @@ export function useGameStore() {
       setSyncDriver(cloudList.driver);
 
       if (cloudList.rooms.length === 0) {
-        // Seed demo Sunday Family Game into the cloud store once so any phone can join LNDN immediately
         const demo = createDemoFamilyRoom();
         const seeded = await roomStorage.pushCloudRoom(demo);
-        if (!cancelled && seeded?.room) {
-          upsertLocalRoom(seeded.room);
-        }
+        if (!cancelled && seeded?.room) upsertLocalRoom(seeded.room);
         return;
       }
 
@@ -182,18 +206,18 @@ export function useGameStore() {
       }
     }
 
-    void bootstrapCloud();
+    void bootstrap();
     return () => {
       cancelled = true;
     };
-  }, [upsertLocalRoom]);
+  }, [invitedRoomCode, upsertLocalRoom]);
 
   // Keep browser URL synced with active room code for easy sharing
   useEffect(() => {
     syncUrlRoomCode(activeRoom?.code ?? null);
   }, [activeRoom?.code]);
 
-  // Live multi-device polling every 3.5 seconds while tab is visible
+  // Live multi-device polling every 3.5s (active rooms & waiting rooms!)
   useEffect(() => {
     if (!activeRoom || syncStatus === 'local') return;
     const code = activeRoom.code;
@@ -214,37 +238,315 @@ export function useGameStore() {
     return () => window.clearInterval(interval);
   }, [activeRoom, syncStatus, upsertLocalRoom]);
 
+  // Periodically refresh Lobby room list when in Lobby so new family rooms appear
+  useEffect(() => {
+    if (activeRoom || syncStatus === 'local' || !currentUser) return;
+    const interval = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      void roomStorage.fetchCloudRooms().then((res) => {
+        if (!res) return;
+        for (const r of res.rooms) upsertLocalRoom(r);
+      });
+    }, 6000);
+    return () => window.clearInterval(interval);
+  }, [activeRoom, syncStatus, currentUser, upsertLocalRoom]);
+
+  // Auth actions
+  const handlePostAuthRedirect = useCallback(
+    async (profile: UserProfile) => {
+      setDemoGuestMode(false);
+      if (invitedRoomCode) {
+        const remote = await roomStorage.fetchCloudRoom(invitedRoomCode);
+        if (remote?.room) {
+          upsertLocalRoom(remote.room);
+          setActiveRoomId(remote.room.id);
+          // Auto-join waiting room when arriving via invite link
+          if (
+            remote.room.status === 'waiting' &&
+            !(remote.room.lobbyPlayers ?? []).some((p) => p.id === profile.id)
+          ) {
+            const joined = await roomStorage.postRoomAction(remote.room.code, {
+              action: 'join',
+            });
+            if (joined?.room) upsertLocalRoom(joined.room);
+          }
+          return;
+        }
+      }
+      setActiveRoomId(null);
+    },
+    [invitedRoomCode, upsertLocalRoom]
+  );
+
+  const login = useCallback(
+    async (input: { profileId?: string; name?: string; pin: string }) => {
+      const res = await loginFamilyProfile(input);
+      if (res.ok && res.profile) {
+        setCurrentUser(res.profile);
+        if (res.profilesSummary) setProfilesSummary(res.profilesSummary);
+        showToast(`Welcome back, ${res.profile.token} ${res.profile.name}!`, 'success');
+        await handlePostAuthRedirect(res.profile);
+      }
+      return { ok: res.ok, error: res.error };
+    },
+    [handlePostAuthRedirect, showToast]
+  );
+
+  const register = useCallback(
+    async (input: {
+      name: string;
+      pin: string;
+      token: string;
+      color: string;
+      whatsappNumber?: string;
+    }) => {
+      const res = await registerFamilyProfile(input);
+      if (res.ok && res.profile) {
+        setCurrentUser(res.profile);
+        if (res.profilesSummary) setProfilesSummary(res.profilesSummary);
+        showToast(`Profile ready! Welcome, ${res.profile.token} ${res.profile.name}!`, 'success');
+        await handlePostAuthRedirect(res.profile);
+      }
+      return { ok: res.ok, error: res.error };
+    },
+    [handlePostAuthRedirect, showToast]
+  );
+
+  const updateProfile = useCallback(
+    async (input: { token: string; color: string; whatsappNumber: string }) => {
+      const res = await updateFamilyProfile(input);
+      if (res.ok && res.profile) {
+        setCurrentUser(res.profile);
+        if (res.profilesSummary) setProfilesSummary(res.profilesSummary);
+        showToast('Saved profile changes!', 'success');
+      } else if (res.error) {
+        showToast(res.error, 'error');
+      }
+    },
+    [showToast]
+  );
+
+  const logout = useCallback(async () => {
+    await logoutFamilyProfile();
+    setCurrentUser(null);
+    setDemoGuestMode(false);
+    setActiveRoomId(null);
+    showToast('Signed out.', 'info');
+  }, [showToast]);
+
+  const enablePushAlerts = useCallback(async () => {
+    if (!vapidPublicKey) {
+      showToast('Push alerts are available on the live hosted app.', 'info');
+      return;
+    }
+    try {
+      const sub = await subscribeBrowserToPush(vapidPublicKey);
+      const res = await savePushSubscriptionToServer(sub);
+      if (res.ok && res.profile) {
+        setCurrentUser(res.profile);
+        showToast('🔔 Turn Push Alerts enabled on this device!', 'success');
+      } else {
+        showToast(res.error ?? 'Could not enable push alerts.', 'error');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not enable push alerts.', 'warning');
+    }
+  }, [vapidPublicKey, showToast]);
+
+  const disablePushAlerts = useCallback(async () => {
+    const res = await removePushSubscriptionFromServer();
+    if (res.ok && res.profile) {
+      setCurrentUser(res.profile);
+      showToast('Muted push alerts on this profile.', 'info');
+    }
+  }, [showToast]);
+
+  const openDemoSandbox = useCallback(() => {
+    setDemoGuestMode(true);
+    const existingDemo = rooms.find((r) => r.code === 'LNDN');
+    if (existingDemo) {
+      setActiveRoomId(existingDemo.id);
+    } else {
+      const demo = createDemoFamilyRoom();
+      upsertLocalRoom(demo);
+      setActiveRoomId(demo.id);
+    }
+  }, [rooms, upsertLocalRoom]);
+
+  // Create a real Waiting Room lobby (anyone logged in can start a game & share the 4-char code!)
+  const createLobbyRoom = useCallback(
+    async (name: string, rules: MonopolyHouseRules) => {
+      if (!currentUser) {
+        showToast('Sign in to start a family game room.', 'warning');
+        return null;
+      }
+
+      isPushingRef.current = true;
+      const cloudRes = await roomStorage.createCloudLobby(name, rules);
+      isPushingRef.current = false;
+
+      if (cloudRes?.room) {
+        setSyncStatus('synced');
+        if (cloudRes.driver) setSyncDriver(cloudRes.driver);
+        upsertLocalRoom(cloudRes.room);
+        setActiveRoomId(cloudRes.room.id);
+        showToast(`Opened "${cloudRes.room.name}" — Share code ${cloudRes.room.code}!`, 'success');
+        return cloudRes.room;
+      }
+      if (cloudRes?.error) {
+        showToast(cloudRes.error, 'error');
+        return null;
+      }
+
+      // Offline local dev fallback
+      const adapter = getGameAdapter<MonopolyGameState, MonopolyAction, MonopolyHouseRules>(
+        'monopoly'
+      );
+      const hostPlayer: PlayerSetup = {
+        id: currentUser.id,
+        name: currentUser.name,
+        initials: currentUser.initials,
+        token: currentUser.token,
+        color: currentUser.color,
+      };
+      const { state } = adapter.createInitialState([hostPlayer], rules);
+      const now = new Date().toISOString();
+      const code = generateRoomCode();
+      const localRoom: MonopolyRoom = {
+        id: `room-${Date.now().toString(36)}`,
+        code,
+        name: name.trim() || `${currentUser.name}'s London Game`,
+        gameId: 'monopoly',
+        status: 'waiting',
+        hostId: currentUser.id,
+        isDemo: false,
+        lobbyPlayers: [hostPlayer],
+        playerWhatsapp: currentUser.whatsappNumber
+          ? { [currentUser.id]: currentUser.whatsappNumber }
+          : {},
+        createdAt: now,
+        updatedAt: now,
+        rules,
+        state,
+        activityLog: [
+          {
+            id: `evt-open-${Date.now()}`,
+            timestamp: now,
+            type: 'system',
+            actorId: currentUser.id,
+            message: `${currentUser.name} opened "${name.trim() || 'Family Game'}" (Code ${code}).`,
+          },
+        ],
+        chatMessages: [],
+      };
+      upsertLocalRoom(localRoom);
+      setActiveRoomId(localRoom.id);
+      showToast(`Created "${localRoom.name}" (Code: ${code})`, 'success');
+      return localRoom;
+    },
+    [currentUser, showToast, upsertLocalRoom]
+  );
+
+  // Waiting Room mutations
+  const joinActiveRoom = useCallback(async () => {
+    if (!activeRoom || !currentUser) return;
+    isPushingRef.current = true;
+    const res = await roomStorage.postRoomAction(activeRoom.code, { action: 'join' });
+    isPushingRef.current = false;
+    if (res?.room) {
+      upsertLocalRoom(res.room);
+      showToast(`Joined "${res.room.name}"!`, 'success');
+    } else if (res?.error) {
+      showToast(res.error, 'error');
+    }
+  }, [activeRoom, currentUser, showToast, upsertLocalRoom]);
+
+  const leaveActiveRoom = useCallback(async () => {
+    if (!activeRoom || !currentUser) return;
+    isPushingRef.current = true;
+    const res = await roomStorage.postRoomAction(activeRoom.code, { action: 'leave' });
+    isPushingRef.current = false;
+    if (res?.room) {
+      upsertLocalRoom(res.room);
+    }
+    setActiveRoomId(null);
+  }, [activeRoom, currentUser, upsertLocalRoom]);
+
+  const startActiveRoom = useCallback(async () => {
+    if (!activeRoom || !currentUser) return;
+    isPushingRef.current = true;
+    const res = await roomStorage.postRoomAction(activeRoom.code, { action: 'start' });
+    isPushingRef.current = false;
+    if (res?.room) {
+      upsertLocalRoom(res.room);
+      showToast('🎲 Game started! First player can roll now.', 'success');
+    } else if (res?.error) {
+      showToast(res.error, 'error');
+    }
+  }, [activeRoom, currentUser, showToast, upsertLocalRoom]);
+
+  // Authoritative Game Action (strictly locked to signed-in profile in real rooms!)
   const dispatchGameAction = useCallback(
     (action: MonopolyAction): { ok: boolean; error?: string } => {
       if (!activeRoom) return { ok: false, error: 'No active game room.' };
+      const isRealCloudRoom = !activeRoom.isDemo && syncStatus === 'synced';
+
+      // Always validate locally first for instant feedback
       const adapter = getGameAdapter<MonopolyGameState, MonopolyAction, MonopolyHouseRules>(
         activeRoom.gameId
       );
-      const result = adapter.reduce(activeRoom.state, action, activeRoom.rules);
-      if (result.error) {
-        showToast(result.error, 'error');
-        return { ok: false, error: result.error };
+      const localResult = adapter.reduce(activeRoom.state, action, activeRoom.rules);
+      if (localResult.error) {
+        showToast(localResult.error, 'error');
+        return { ok: false, error: localResult.error };
       }
 
+      if (isRealCloudRoom) {
+        // Authoritative server execution (enforces turn lock + sends automatic Web Push alerts!)
+        isPushingRef.current = true;
+        void roomStorage
+          .postRoomAction(activeRoom.code, { action: 'game_action', gameAction: action })
+          .then((res) => {
+            isPushingRef.current = false;
+            if (res?.room) {
+              upsertLocalRoom(res.room);
+            } else if (res?.error) {
+              showToast(res.error, 'error');
+            }
+          });
+        return { ok: true };
+      }
+
+      // Demo sandbox or offline local mode
       const updatedRoom: MonopolyRoom = {
         ...activeRoom,
+        status: localResult.state.turn.phase === 'GAME_OVER' ? 'finished' : activeRoom.status,
         updatedAt: new Date().toISOString(),
-        state: result.state,
-        activityLog: [...[...result.events].reverse(), ...activeRoom.activityLog].slice(0, 120),
+        state: localResult.state,
+        activityLog: [...[...localResult.events].reverse(), ...activeRoom.activityLog].slice(0, 120),
       };
-      persistRoom(updatedRoom);
+      upsertLocalRoom(updatedRoom);
+      if (activeRoom.isDemo && syncStatus === 'synced') {
+        isPushingRef.current = true;
+        void roomStorage.pushCloudRoom(updatedRoom).then((res) => {
+          isPushingRef.current = false;
+          if (res?.room) upsertLocalRoom(res.room);
+        });
+      }
       return { ok: true };
     },
-    [activeRoom, persistRoom, showToast]
+    [activeRoom, syncStatus, showToast, upsertLocalRoom]
   );
 
   const sendChatMessage = useCallback(
-    (text: string, isNudge = false) => {
+    (text: string) => {
       if (!activeRoom) return;
       const trimmed = text.trim();
       if (!trimmed) return;
+
       const sender =
-        activeRoom.state.players.find((p) => p.id === effectiveViewingPlayerId) ??
+        (!activeRoom.isDemo && currentUser) ||
+        activeRoom.state.players.find((p) => p.id === effectiveViewingPlayerId) ||
         activeRoom.state.players[0];
       if (!sender) return;
 
@@ -255,147 +557,85 @@ export function useGameStore() {
         senderColor: sender.color,
         text: trimmed,
         timestamp: new Date().toISOString(),
-        isNudge,
       };
 
-      const extraEvents = isNudge
-        ? [
-            {
-              id: `evt-nudge-${Date.now()}`,
-              timestamp: new Date().toISOString(),
-              type: 'nudge' as const,
-              actorId: sender.id,
-              message: `${sender.name} sent a friendly nudge in family chat!`,
-            },
-          ]
-        : [];
-
-      persistRoom({
+      const optimistic: MonopolyRoom = {
         ...activeRoom,
         updatedAt: new Date().toISOString(),
-        chatMessages: [...activeRoom.chatMessages, msg].slice(-80),
-        activityLog: [...extraEvents, ...activeRoom.activityLog].slice(0, 120),
-      });
-    },
-    [activeRoom, effectiveViewingPlayerId, persistRoom]
-  );
-
-  const createRoom = useCallback(
-    (name: string, players: PlayerSetup[], rules: MonopolyHouseRules) => {
-      const adapter = getGameAdapter<MonopolyGameState, MonopolyAction, MonopolyHouseRules>(
-        'monopoly'
-      );
-      const { state, initialEvents } = adapter.createInitialState(players, rules);
-      const now = new Date().toISOString();
-      const newRoom: MonopolyRoom = {
-        id: `room-${Date.now().toString(36)}`,
-        code: generateRoomCode(),
-        name: name.trim() || 'Family Monopoly Night',
-        gameId: 'monopoly',
-        createdAt: now,
-        updatedAt: now,
-        rules,
-        state,
-        activityLog: initialEvents,
-        chatMessages: [
-          {
-            id: `chat-init-${Date.now()}`,
-            senderId: players[0].id,
-            senderName: players[0].name,
-            senderColor: players[0].color,
-            text: `Welcome to ${name.trim() || 'Family Tycoon'}! Take your turns whenever you have a spare minute.`,
-            timestamp: now,
-          },
-        ],
+        chatMessages: [...activeRoom.chatMessages, msg].slice(-100),
       };
-      persistRoom(newRoom);
-      setActiveRoomId(newRoom.id);
-      setViewingPlayerId(players[0].id);
-      showToast(`Created "${newRoom.name}" (Code: ${newRoom.code})`, 'success');
-      return newRoom;
-    },
-    [persistRoom, showToast, setViewingPlayerId]
-  );
+      upsertLocalRoom(optimistic);
 
-  const joinRoomByCode = useCallback(
-    async (code: string): Promise<boolean> => {
-      const normalized = code.trim().toUpperCase();
-      if (!normalized) return false;
-
-      // Check cloud first so family members can join rooms created on other devices
-      const remote = await roomStorage.fetchCloudRoom(normalized);
-      if (remote?.room) {
-        setSyncStatus('synced');
-        if (remote.driver) setSyncDriver(remote.driver);
-        upsertLocalRoom(remote.room);
-        setActiveRoomId(remote.room.id);
-        setViewingPlayerId(remote.room.state.turn.activePlayerId);
-        showToast(`Joined "${remote.room.name}"`, 'success');
-        return true;
-      }
-
-      const found = rooms.find((r) => r.code.toUpperCase() === normalized);
-      if (!found) {
-        showToast(
-          `No room found with code "${normalized}". Try "LNDN" for the demo room.`,
-          'warning'
-        );
-        return false;
-      }
-      setActiveRoomId(found.id);
-      setViewingPlayerId(found.state.turn.activePlayerId);
-      showToast(`Joined "${found.name}"`, 'success');
-      return true;
-    },
-    [rooms, showToast, upsertLocalRoom, setViewingPlayerId, setSyncStatus, setSyncDriver]
-  );
-
-  const openRoom = useCallback(
-    (roomId: string) => {
-      const found = rooms.find((r) => r.id === roomId);
-      if (!found) return;
-      setActiveRoomId(found.id);
-      setViewingPlayerId(found.state.turn.activePlayerId);
-    },
-    [rooms, setViewingPlayerId]
-  );
-
-  const leaveToLobby = useCallback(() => {
-    setActiveRoomId(null);
-  }, []);
-
-  const resetDemoRoom = useCallback(() => {
-    const freshDemo = createDemoFamilyRoom();
-    persistRoom(freshDemo);
-    setActiveRoomId(freshDemo.id);
-    setViewingPlayerId(freshDemo.state.turn.activePlayerId);
-    showToast('Reset "Sunday Family Game" demo room to Day 4, Turn 38.', 'info');
-  }, [persistRoom, showToast, setViewingPlayerId]);
-
-  const exportActiveRoom = useCallback(() => {
-    if (!activeRoom) return null;
-    return roomStorage.exportRoomJson(activeRoom);
-  }, [activeRoom]);
-
-  const importRoomFromJson = useCallback(
-    (rawJson: string): boolean => {
-      try {
-        const imported = roomStorage.importRoomJson(rawJson);
-        persistRoom(imported);
-        setActiveRoomId(imported.id);
-        setViewingPlayerId(imported.state.turn.activePlayerId);
-        showToast(`Imported room "${imported.name}" (${imported.code})`, 'success');
-        return true;
-      } catch (err) {
-        showToast(
-          err instanceof Error ? err.message : 'Could not import room JSON.',
-          'error'
-        );
-        return false;
+      if (syncStatus === 'synced') {
+        isPushingRef.current = true;
+        void roomStorage
+          .postRoomAction(activeRoom.code, {
+            action: 'chat',
+            text: trimmed,
+            demoActorId: activeRoom.isDemo ? effectiveViewingPlayerId : undefined,
+          })
+          .then((res) => {
+            isPushingRef.current = false;
+            if (res?.room) upsertLocalRoom(res.room);
+          });
       }
     },
-    [persistRoom, showToast, setViewingPlayerId]
+    [activeRoom, currentUser, effectiveViewingPlayerId, syncStatus, upsertLocalRoom]
   );
+
+  const nudgeActivePlayer = useCallback(async () => {
+    if (!activeRoom) return;
+    const activePlayer = activeRoom.state.players.find(
+      (p) => p.id === activeRoom.state.turn.activePlayerId
+    );
+    if (!activePlayer) return;
+
+    if (syncStatus === 'synced') {
+      isPushingRef.current = true;
+      const res = await roomStorage.postRoomAction(activeRoom.code, {
+        action: 'nudge',
+        demoActorId: activeRoom.isDemo ? effectiveViewingPlayerId : undefined,
+      });
+      isPushingRef.current = false;
+      if (res?.room) {
+        upsertLocalRoom(res.room);
+        if ((res.pushSent ?? 0) > 0) {
+          showToast(`🔔 Sent lock-screen push alert to ${activePlayer.name}!`, 'success');
+        } else {
+          showToast(
+            `Posted nudge in chat for ${activePlayer.name} (tap WhatsApp to ping their phone!).`,
+            'info'
+          );
+        }
+        return;
+      }
+    }
+
+    const sender =
+      (!activeRoom.isDemo && currentUser) ||
+      activeRoom.state.players.find((p) => p.id === effectiveViewingPlayerId) ||
+      activeRoom.state.players[0];
+    if (!sender) return;
+
+    const now = new Date().toISOString();
+    upsertLocalRoom({
+      ...activeRoom,
+      updatedAt: now,
+      chatMessages: [
+        ...activeRoom.chatMessages,
+        {
+          id: `chat-nudge-${Date.now()}`,
+          senderId: sender.id,
+          senderName: sender.name,
+          senderColor: sender.color,
+          text: `🔔 ${sender.name} nudged ${activePlayer.name}: Your turn is ready!`,
+          timestamp: now,
+          isNudge: true,
+        },
+      ].slice(-100),
+    });
+    showToast(`Nudge posted for ${activePlayer.name}!`, 'info');
+  }, [activeRoom, currentUser, effectiveViewingPlayerId, showToast, syncStatus, upsertLocalRoom]);
 
   const toggleReaction = useCallback(
     (targetKind: 'event' | 'chat', itemId: string, emoji: string) => {
@@ -414,26 +654,132 @@ export function useGameStore() {
         return next;
       };
 
-      if (targetKind === 'event') {
-        persistRoom({
-          ...activeRoom,
-          activityLog: activeRoom.activityLog.map((e) =>
-            e.id === itemId ? { ...e, reactions: updateMap(e.reactions) } : e
-          ),
-        });
-      } else {
-        persistRoom({
-          ...activeRoom,
-          chatMessages: activeRoom.chatMessages.map((m) =>
-            m.id === itemId ? { ...m, reactions: updateMap(m.reactions) } : m
-          ),
-        });
+      const optimistic: MonopolyRoom =
+        targetKind === 'event'
+          ? {
+              ...activeRoom,
+              updatedAt: new Date().toISOString(),
+              activityLog: activeRoom.activityLog.map((e) =>
+                e.id === itemId ? { ...e, reactions: updateMap(e.reactions) } : e
+              ),
+            }
+          : {
+              ...activeRoom,
+              updatedAt: new Date().toISOString(),
+              chatMessages: activeRoom.chatMessages.map((m) =>
+                m.id === itemId ? { ...m, reactions: updateMap(m.reactions) } : m
+              ),
+            };
+      upsertLocalRoom(optimistic);
+
+      if (syncStatus === 'synced') {
+        isPushingRef.current = true;
+        void roomStorage
+          .postRoomAction(activeRoom.code, {
+            action: 'react',
+            targetKind,
+            itemId,
+            emoji,
+            demoActorId: activeRoom.isDemo ? effectiveViewingPlayerId : undefined,
+          })
+          .then((res) => {
+            isPushingRef.current = false;
+            if (res?.room) upsertLocalRoom(res.room);
+          });
       }
     },
-    [activeRoom, effectiveViewingPlayerId, persistRoom]
+    [activeRoom, effectiveViewingPlayerId, syncStatus, upsertLocalRoom]
+  );
+
+  const joinRoomByCode = useCallback(
+    async (code: string): Promise<boolean> => {
+      const normalized = code.trim().toUpperCase();
+      if (!normalized) return false;
+
+      const remote = await roomStorage.fetchCloudRoom(normalized);
+      if (remote?.room) {
+        setSyncStatus('synced');
+        if (remote.driver) setSyncDriver(remote.driver);
+        upsertLocalRoom(remote.room);
+        setActiveRoomId(remote.room.id);
+
+        if (
+          remote.room.status === 'waiting' &&
+          currentUser &&
+          !(remote.room.lobbyPlayers ?? []).some((p) => p.id === currentUser.id)
+        ) {
+          const joined = await roomStorage.postRoomAction(remote.room.code, { action: 'join' });
+          if (joined?.room) upsertLocalRoom(joined.room);
+        }
+
+        showToast(`Opened "${remote.room.name}"`, 'success');
+        return true;
+      }
+
+      const found = rooms.find((r) => r.code.toUpperCase() === normalized);
+      if (!found) {
+        showToast(`No room found with code "${normalized}". Double-check the 4 letters!`, 'warning');
+        return false;
+      }
+      setActiveRoomId(found.id);
+      showToast(`Opened "${found.name}"`, 'success');
+      return true;
+    },
+    [rooms, currentUser, showToast, upsertLocalRoom]
+  );
+
+  const openRoom = useCallback(
+    (roomId: string) => {
+      const found = rooms.find((r) => r.id === roomId);
+      if (!found) return;
+      setActiveRoomId(found.id);
+    },
+    [rooms]
+  );
+
+  const leaveToLobby = useCallback(() => {
+    setActiveRoomId(null);
+    if (!currentUser) setDemoGuestMode(false);
+  }, [currentUser]);
+
+  const resetDemoRoom = useCallback(() => {
+    const freshDemo = createDemoFamilyRoom();
+    upsertLocalRoom(freshDemo);
+    setActiveRoomId(freshDemo.id);
+    if (syncStatus === 'synced') {
+      void roomStorage.pushCloudRoom(freshDemo);
+    }
+    showToast('Reset "Sunday Family Game" demo sandbox to Day 4, Turn 38.', 'info');
+  }, [upsertLocalRoom, syncStatus, showToast]);
+
+  const exportActiveRoom = useCallback(() => {
+    if (!activeRoom) return null;
+    return roomStorage.exportRoomJson(activeRoom);
+  }, [activeRoom]);
+
+  const importRoomFromJson = useCallback(
+    (rawJson: string): boolean => {
+      try {
+        const imported = roomStorage.importRoomJson(rawJson);
+        upsertLocalRoom(imported);
+        setActiveRoomId(imported.id);
+        showToast(`Imported room "${imported.name}" (${imported.code})`, 'success');
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not import room JSON.', 'error');
+        return false;
+      }
+    },
+    [upsertLocalRoom, showToast]
   );
 
   return {
+    authReady,
+    currentUser,
+    profilesSummary,
+    vapidPublicKey,
+    invitedRoomCode,
+    demoGuestMode,
     rooms,
     activeRoom,
     viewingPlayerId: effectiveViewingPlayerId,
@@ -442,10 +788,21 @@ export function useGameStore() {
     syncDriver,
     toast,
     showToast,
+    login,
+    register,
+    updateProfile,
+    logout,
+    enablePushAlerts,
+    disablePushAlerts,
+    openDemoSandbox,
+    createLobbyRoom,
+    joinActiveRoom,
+    leaveActiveRoom,
+    startActiveRoom,
     dispatchGameAction,
     sendChatMessage,
+    nudgeActivePlayer,
     toggleReaction,
-    createRoom,
     joinRoomByCode,
     openRoom,
     leaveToLobby,

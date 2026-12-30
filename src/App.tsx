@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  Bell,
   BellRing,
   Building2,
   Check,
@@ -10,6 +11,7 @@ import {
   Home,
   Lock,
   Map,
+  MessageCircle,
   Send,
   Settings2,
   Share2,
@@ -17,20 +19,34 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { AuthScreen } from './components/AuthScreen';
 import { BoardMapModal } from './components/BoardMapModal';
 import { ChatStream } from './components/ChatStream';
 import { DeedModal } from './components/DeedModal';
 import { Leaderboard } from './components/Leaderboard';
 import { LobbyScreen } from './components/LobbyScreen';
 import { ManagePropertiesModal } from './components/ManagePropertiesModal';
+import { ProfileModal } from './components/ProfileModal';
 import { TradeModal } from './components/TradeModal';
+import { WaitingRoomScreen } from './components/WaitingRoomScreen';
 import { BOARD_TILE_MAP } from './games/monopoly/boardData';
 import type { MonopolyAction, TradeOffer } from './games/monopoly/types';
 import { useGameStore } from './store/gameStore';
 import { formatCurrency } from './utils/formatters';
+import {
+  buildRoomUrl,
+  buildWhatsAppTurnNudgeUrl,
+  isWebPushSupported,
+} from './utils/whatsapp';
 
 export function App() {
   const {
+    authReady,
+    currentUser,
+    profilesSummary,
+    vapidPublicKey,
+    invitedRoomCode,
+    demoGuestMode,
     rooms,
     activeRoom,
     viewingPlayerId,
@@ -38,10 +54,21 @@ export function App() {
     syncStatus,
     toast,
     showToast,
+    login,
+    register,
+    updateProfile,
+    logout,
+    enablePushAlerts,
+    disablePushAlerts,
+    openDemoSandbox,
+    createLobbyRoom,
+    joinActiveRoom,
+    leaveActiveRoom,
+    startActiveRoom,
     dispatchGameAction,
     sendChatMessage,
+    nudgeActivePlayer,
     toggleReaction,
-    createRoom,
     joinRoomByCode,
     openRoom,
     leaveToLobby,
@@ -55,6 +82,8 @@ export function App() {
   const [showMobileStandings, setShowMobileStandings] = useState(false);
   const [showManageModal, setShowManageModal] = useState(false);
   const [showTradeModal, setShowTradeModal] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [dismissedPushBanner, setDismissedPushBanner] = useState(false);
   const [tradeTargetId, setTradeTargetId] = useState<string | null>(null);
   const [counterTrade, setCounterTrade] = useState<TradeOffer | null>(null);
   const [showRulesPopover, setShowRulesPopover] = useState(false);
@@ -68,30 +97,135 @@ export function App() {
     ).length;
   }, [activeRoom, viewingPlayerId]);
 
-  if (!activeRoom) {
+  const toastNode = toast ? (
+    <div
+      role="status"
+      className={`animate-card-reveal fixed top-16 right-4 z-50 max-w-xs rounded-xl border px-4 py-2.5 text-xs font-bold shadow-2xl ${
+        toast.tone === 'error'
+          ? 'border-rose-500/60 bg-rose-950/95 text-rose-100'
+          : toast.tone === 'success'
+          ? 'border-emerald-500/60 bg-emerald-950/95 text-emerald-100'
+          : toast.tone === 'warning'
+          ? 'border-amber-500/60 bg-amber-950/95 text-amber-100'
+          : 'border-slate-600 bg-slate-900/95 text-slate-100'
+      }`}
+    >
+      {toast.message}
+    </div>
+  ) : null;
+
+  // Loading splash while verifying saved session
+  if (!authReady) {
+    return (
+      <div className="flex h-dvh items-center justify-center bg-[#0f172a] text-slate-300">
+        <div className="flex flex-col items-center gap-3">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-red-600 to-rose-700 shadow-lg">
+            <Crown className="h-6 w-6 animate-pulse text-amber-200" />
+          </div>
+          <p className="text-xs font-semibold text-slate-400">Loading Family Tycoon...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // 1. Family Profile Sign-In / Setup Gate (unless exploring Demo Sandbox)
+  if (!currentUser && !demoGuestMode) {
     return (
       <>
-        <LobbyScreen
-          rooms={rooms}
-          onOpenRoom={openRoom}
-          onJoinCode={joinRoomByCode}
-          onCreateRoom={createRoom}
-          onResetDemo={resetDemoRoom}
-          onImportJson={importRoomFromJson}
+        <AuthScreen
+          profilesSummary={profilesSummary}
+          invitedRoomCode={invitedRoomCode}
+          onLogin={login}
+          onRegister={register}
+          onExploreDemo={openDemoSandbox}
         />
-        {toast && (
-          <div className="fixed right-4 bottom-4 z-50 rounded-xl border border-slate-700 bg-slate-900/95 px-4 py-2.5 text-xs font-semibold text-white shadow-2xl">
-            {toast.message}
-          </div>
-        )}
+        {toastNode}
       </>
     );
   }
 
+  // 2. Room Lobby Screen (when signed in and no room is currently open)
+  if (!activeRoom) {
+    if (!currentUser) {
+      return (
+        <>
+          <AuthScreen
+            profilesSummary={profilesSummary}
+            invitedRoomCode={invitedRoomCode}
+            onLogin={login}
+            onRegister={register}
+            onExploreDemo={openDemoSandbox}
+          />
+          {toastNode}
+        </>
+      );
+    }
+
+    return (
+      <>
+        <LobbyScreen
+          currentUser={currentUser}
+          rooms={rooms}
+          onOpenProfile={() => setShowProfileModal(true)}
+          onOpenRoom={openRoom}
+          onJoinCode={joinRoomByCode}
+          onCreateLobbyRoom={createLobbyRoom}
+          onResetDemo={resetDemoRoom}
+          onImportJson={importRoomFromJson}
+        />
+        <ProfileModal
+          key={currentUser.updatedAt}
+          isOpen={showProfileModal}
+          profile={currentUser}
+          canEnablePush={Boolean(vapidPublicKey)}
+          onClose={() => setShowProfileModal(false)}
+          onUpdate={updateProfile}
+          onEnablePush={enablePushAlerts}
+          onDisablePush={disablePushAlerts}
+          onLogout={logout}
+        />
+        {toastNode}
+      </>
+    );
+  }
+
+  // 3. Waiting Room Lobby (before host starts the game!)
+  if (activeRoom.status === 'waiting' && currentUser) {
+    return (
+      <>
+        <WaitingRoomScreen
+          room={activeRoom}
+          currentUser={currentUser}
+          onJoin={joinActiveRoom}
+          onLeave={leaveActiveRoom}
+          onStartGame={startActiveRoom}
+          onBackToLobby={leaveToLobby}
+          onCopySuccess={(msg) => showToast(msg, 'success')}
+        />
+        {toastNode}
+      </>
+    );
+  }
+
+  // 4. Active Chat-First Monopoly Room
   const { state, rules } = activeRoom;
+  const isDemo = Boolean(activeRoom.isDemo);
   const activePlayer = state.players.find((p) => p.id === state.turn.activePlayerId);
-  const viewingPlayer = state.players.find((p) => p.id === viewingPlayerId) ?? state.players[0];
-  const isMyTurn = viewingPlayerId === state.turn.activePlayerId && !viewingPlayer?.isBankrupt;
+  const viewingPlayer = state.players.find((p) => p.id === viewingPlayerId);
+  const isMyTurn = Boolean(
+    viewingPlayer && viewingPlayerId === state.turn.activePlayerId && !viewingPlayer.isBankrupt
+  );
+
+  const whatsappNudgeUrl = activePlayer
+    ? buildWhatsAppTurnNudgeUrl({
+        targetName: activePlayer.name,
+        roomName: activeRoom.name,
+        roomCode: activeRoom.code,
+        dayNumber: state.turn.dayNumber,
+        turnNumber: state.turn.turnNumber,
+        whatsappNumber: activeRoom.playerWhatsapp?.[activePlayer.id],
+      })
+    : null;
 
   const handleAction = (action: MonopolyAction) => {
     if (action.type === 'ROLL_DICE') {
@@ -101,33 +235,14 @@ export function App() {
     return dispatchGameAction(action);
   };
 
-  const getRoomInviteUrl = () => {
-    const url = new URL(window.location.href);
-    url.searchParams.set('room', activeRoom.code);
-    return url.toString();
-  };
-
   const handleCopyInviteLink = async () => {
-    const inviteUrl = getRoomInviteUrl();
+    const inviteUrl = buildRoomUrl(activeRoom.code);
     const shareText = `Join "${activeRoom.name}" on Family Tycoon! Room code: ${activeRoom.code} — ${inviteUrl}`;
     try {
       await navigator.clipboard.writeText(shareText);
       showToast(`Copied invite link for room ${activeRoom.code}!`, 'success');
     } catch {
       showToast(`Share room code ${activeRoom.code} with your family!`, 'info');
-    }
-  };
-
-  const handleNudgeNextPlayer = async () => {
-    if (!activePlayer) return;
-    const inviteUrl = getRoomInviteUrl();
-    const msg = `Hey ${activePlayer.name}! It's your turn in "${activeRoom.name}" (Room ${activeRoom.code}, Day ${state.turn.dayNumber} • Turn ${state.turn.turnNumber}). Roll here: ${inviteUrl} 🎲`;
-    sendChatMessage(`🔔 Nudge for ${activePlayer.name}: Your turn is ready!`, true);
-    try {
-      await navigator.clipboard.writeText(msg);
-      showToast(`Nudge sent in chat & copied link for ${activePlayer.name}!`, 'success');
-    } catch {
-      showToast(`Nudge posted in family chat for ${activePlayer.name}!`, 'info');
     }
   };
 
@@ -156,7 +271,7 @@ export function App() {
     setChatDraft('');
   };
 
-  // Compact contextual CTA for the sticky Turn Action Bar above the chat composer
+  // Contextual CTA for Sticky Turn Bar
   const renderStickyTurnCta = () => {
     if (state.turn.phase === 'GAME_OVER') {
       return (
@@ -173,25 +288,44 @@ export function App() {
     if (state.turn.phase === 'AUCTION_PENDING') {
       return (
         <span className="inline-flex items-center rounded-xl bg-amber-500/20 px-3 py-2 text-xs font-extrabold text-amber-300">
-          Auction Open Above ↑
+          Auction Open ↑
         </span>
       );
     }
 
     if (!isMyTurn && activePlayer) {
-      return (
-        <button
-          type="button"
-          id="primary-switch-player-btn"
-          onClick={() => {
-            setViewingPlayerId(activePlayer.id);
-            showToast(`Switched control to ${activePlayer.name}`, 'info');
-          }}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/25"
+      if (isDemo) {
+        return (
+          <button
+            type="button"
+            id="primary-switch-player-btn"
+            onClick={() => {
+              setViewingPlayerId(activePlayer.id);
+              showToast(`Switched demo view to ${activePlayer.name}`, 'info');
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/25"
+          >
+            <UserCheck className="h-3.5 w-3.5" />
+            <span>Play as {activePlayer.name}</span>
+          </button>
+        );
+      }
+
+      return whatsappNudgeUrl ? (
+        <a
+          href={whatsappNudgeUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          id="primary-whatsapp-nudge-btn"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[#25D366] px-3 py-2 text-xs font-extrabold text-slate-950 shadow-sm transition hover:brightness-110"
         >
-          <UserCheck className="h-3.5 w-3.5" />
-          <span>Play as {activePlayer.name}</span>
-        </button>
+          <MessageCircle className="h-3.5 w-3.5" />
+          <span>WhatsApp {activePlayer.name}</span>
+        </a>
+      ) : (
+        <span className="inline-flex items-center rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs font-bold text-amber-200">
+          Waiting on {activePlayer.name}
+        </span>
       );
     }
 
@@ -268,6 +402,14 @@ export function App() {
     }
   };
 
+  const showPushPromptBanner =
+    !isDemo &&
+    currentUser &&
+    !currentUser.hasPush &&
+    !dismissedPushBanner &&
+    Boolean(vapidPublicKey) &&
+    isWebPushSupported();
+
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-[#0f172a] text-slate-100">
       {/* Top Header Bar */}
@@ -298,14 +440,20 @@ export function App() {
                   {activeRoom.code}
                   <Share2 className="h-2.5 w-2.5 text-slate-400" />
                 </button>
-                {syncStatus === 'synced' && (
-                  <span
-                    title="Synced live across devices"
-                    className="hidden items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300 sm:inline-flex"
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                    Live
+                {isDemo ? (
+                  <span className="hidden rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-300 sm:inline-flex">
+                    Demo
                   </span>
+                ) : (
+                  syncStatus === 'synced' && (
+                    <span
+                      title="Synced live across devices"
+                      className="hidden items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300 sm:inline-flex"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      Live
+                    </span>
+                  )
                 )}
               </div>
               <p className="truncate text-[11px] text-slate-400">
@@ -321,9 +469,8 @@ export function App() {
             </div>
           </div>
 
-          {/* Right: Turn Badge + Board Map CTA + Player Switcher + Utility */}
+          {/* Right: Turn Badge + Board Map + Locked Profile Pill (or Demo Switcher) */}
           <div className="flex items-center gap-1.5 sm:gap-2">
-            {/* Turn Status Pill */}
             <div className="hidden md:block">
               {isMyTurn ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-extrabold text-emerald-300">
@@ -337,7 +484,6 @@ export function App() {
               )}
             </div>
 
-            {/* One-Tap Board Map Button */}
             <button
               type="button"
               id="header-board-map-btn"
@@ -350,23 +496,40 @@ export function App() {
               <span className="sm:hidden">Map</span>
             </button>
 
-            {/* Pass-and-Play / Switch User Selector */}
-            <div className="flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900/90 px-2 py-1.5">
-              <select
-                id="player-switcher-select"
-                aria-label="Switch active family member view"
-                value={viewingPlayerId}
-                onChange={(e) => setViewingPlayerId(e.target.value)}
-                className="bg-transparent text-xs font-bold text-white focus:outline-none"
-              >
-                {state.players.map((p) => (
-                  <option key={p.id} value={p.id} className="bg-slate-900 text-white">
-                    {p.token} {p.name}
-                    {p.id === state.turn.activePlayerId ? ' ★' : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {/* Real Rooms: Locked Signed-In Profile Pill | Demo Room: Pass-and-Play Switcher */}
+            {isDemo ? (
+              <div className="flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900/90 px-2 py-1.5">
+                <select
+                  id="player-switcher-select"
+                  aria-label="Switch demo player view"
+                  value={viewingPlayerId}
+                  onChange={(e) => setViewingPlayerId(e.target.value)}
+                  className="bg-transparent text-xs font-bold text-white focus:outline-none"
+                >
+                  {state.players.map((p) => (
+                    <option key={p.id} value={p.id} className="bg-slate-900 text-white">
+                      {p.token} {p.name}
+                      {p.id === state.turn.activePlayerId ? ' ★' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              currentUser && (
+                <button
+                  type="button"
+                  id="header-profile-btn"
+                  onClick={() => setShowProfileModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/90 px-2.5 py-1.5 text-xs font-bold text-white transition hover:border-emerald-400/60"
+                >
+                  <span>{currentUser.token}</span>
+                  <span className="max-w-[74px] truncate">{currentUser.name}</span>
+                  {currentUser.hasPush && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" title="Push alerts active" />
+                  )}
+                </button>
+              )
+            )}
 
             {/* Desktop Utility Icons */}
             <div className="relative hidden items-center gap-1 sm:flex">
@@ -450,6 +613,35 @@ export function App() {
         </div>
       </header>
 
+      {/* Optional Free Lock-Screen Turn Push Banner */}
+      {showPushPromptBanner && (
+        <div className="shrink-0 border-b border-emerald-500/25 bg-emerald-950/60 px-3 py-1.5">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-200">
+              <Bell className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              Get a free push alert when it&apos;s your turn to roll!
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void enablePushAlerts()}
+                className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400"
+              >
+                Enable Alerts
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedPushBanner(true)}
+                aria-label="Dismiss alert prompt"
+                className="rounded p-1 text-emerald-300/70 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Mobile-Only Compact Horizontal Family & Position Radar Strip */}
       <div className="shrink-0 border-b border-slate-800/80 bg-[#10192b] px-2.5 py-2 lg:hidden">
         <div className="no-scrollbar flex items-center gap-2 overflow-x-auto">
@@ -481,7 +673,10 @@ export function App() {
               <button
                 key={p.id}
                 type="button"
-                onClick={() => setViewingPlayerId(p.id)}
+                onClick={() => {
+                  if (isDemo) setViewingPlayerId(p.id);
+                  else setShowMobileStandings(true);
+                }}
                 className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1 text-left transition ${
                   p.isBankrupt
                     ? 'border-slate-800 bg-slate-900/50 opacity-45'
@@ -516,14 +711,16 @@ export function App() {
         </div>
       </div>
 
-      {/* Main Content Area: Chat-First Shell (Slim Family Rail on Desktop + Center Group Chat Stage) */}
+      {/* Main Content Area */}
       <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 overflow-hidden">
         {/* Desktop Left Family Standings Rail */}
         <div className="hidden w-[305px] shrink-0 border-r border-slate-800/80 p-3 lg:block">
           <Leaderboard
             state={state}
             viewingPlayerId={viewingPlayerId}
-            onSelectPlayer={(pid) => setViewingPlayerId(pid)}
+            onSelectPlayer={(pid) => {
+              if (isDemo) setViewingPlayerId(pid);
+            }}
             onQuickTradeWith={(pid) => {
               setCounterTrade(null);
               setTradeTargetId(pid);
@@ -540,13 +737,16 @@ export function App() {
             activityLog={activeRoom.activityLog}
             chatMessages={activeRoom.chatMessages}
             viewingPlayerId={viewingPlayerId}
+            isDemo={isDemo}
+            whatsappNudgeUrl={whatsappNudgeUrl}
             isRolling={isRolling}
             onAction={handleAction}
             onToggleReaction={toggleReaction}
             onSwitchToActive={(pid) => {
+              if (!isDemo) return;
               setViewingPlayerId(pid);
               const target = state.players.find((p) => p.id === pid);
-              if (target) showToast(`Switched control to ${target.name}`, 'info');
+              if (target) showToast(`Switched demo view to ${target.name}`, 'info');
             }}
             onInspectTile={(tid) => setSelectedTileId(tid)}
             onOpenManage={() => setShowManageModal(true)}
@@ -560,74 +760,78 @@ export function App() {
               setTradeTargetId(null);
               setShowTradeModal(true);
             }}
-            onNudge={handleNudgeNextPlayer}
+            onNudge={() => void nudgeActivePlayer()}
           />
 
           {/* Sticky Bottom Turn Bar + Group Chat Composer */}
           <footer className="pb-safe shrink-0 border-t border-slate-800/90 bg-[#131d31]/95 px-3 pt-2 backdrop-blur-md sm:px-5">
             <div className="mx-auto max-w-xl space-y-2">
-              {/* Row 1: Contextual Turn CTA + Quick Game Tools */}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">{renderStickyTurnCta()}</div>
 
                 <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    id="dock-trade-btn"
-                    aria-label={`Trade Offer${
-                      pendingIncomingTradesCount > 0 ? ` (${pendingIncomingTradesCount} unread)` : ''
-                    }`}
-                    title="Family Trades"
-                    onClick={() => {
-                      setCounterTrade(null);
-                      setTradeTargetId(null);
-                      setShowTradeModal(true);
-                    }}
-                    className="relative inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800/85 px-2.5 py-2 text-xs font-bold text-slate-100 transition hover:border-teal-400/60"
-                  >
-                    <Handshake className="h-3.5 w-3.5 text-teal-400" />
-                    <span className="hidden sm:inline">Trade</span>
-                    {pendingIncomingTradesCount > 0 && (
-                      <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-extrabold text-slate-950">
-                        {pendingIncomingTradesCount}
-                      </span>
-                    )}
-                  </button>
+                  {viewingPlayer && (
+                    <>
+                      <button
+                        type="button"
+                        id="dock-trade-btn"
+                        aria-label={`Trade Offer${
+                          pendingIncomingTradesCount > 0 ? ` (${pendingIncomingTradesCount} unread)` : ''
+                        }`}
+                        title="Family Trades"
+                        onClick={() => {
+                          setCounterTrade(null);
+                          setTradeTargetId(null);
+                          setShowTradeModal(true);
+                        }}
+                        className="relative inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800/85 px-2.5 py-2 text-xs font-bold text-slate-100 transition hover:border-teal-400/60"
+                      >
+                        <Handshake className="h-3.5 w-3.5 text-teal-400" />
+                        <span className="hidden sm:inline">Trade</span>
+                        {pendingIncomingTradesCount > 0 && (
+                          <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-extrabold text-slate-950">
+                            {pendingIncomingTradesCount}
+                          </span>
+                        )}
+                      </button>
 
-                  <button
-                    type="button"
-                    id="dock-houses-btn"
-                    aria-label="My Deeds and Houses"
-                    title="My Deeds & Houses"
-                    onClick={() => setShowManageModal(true)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800/85 px-2.5 py-2 text-xs font-bold text-slate-100 transition hover:border-emerald-400/60"
-                  >
-                    <Building2 className="h-3.5 w-3.5 text-emerald-400" />
-                    <span className="hidden sm:inline">Deeds</span>
-                  </button>
+                      <button
+                        type="button"
+                        id="dock-houses-btn"
+                        aria-label="My Deeds and Houses"
+                        title="My Deeds & Houses"
+                        onClick={() => setShowManageModal(true)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800/85 px-2.5 py-2 text-xs font-bold text-slate-100 transition hover:border-emerald-400/60"
+                      >
+                        <Building2 className="h-3.5 w-3.5 text-emerald-400" />
+                        <span className="hidden sm:inline">Deeds</span>
+                      </button>
+                    </>
+                  )}
 
                   <button
                     type="button"
                     id="dock-nudge-btn"
-                    aria-label="Nudge Next Player"
-                    title="Nudge Next Player"
-                    onClick={handleNudgeNextPlayer}
+                    aria-label="Push Nudge Active Player"
+                    title="Send Push & Chat Nudge"
+                    onClick={() => void nudgeActivePlayer()}
                     className="inline-flex items-center gap-1 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-xs font-bold text-amber-200 transition hover:bg-amber-500/20"
                   >
                     <BellRing className="h-3.5 w-3.5 text-amber-400" />
-                    <span className="hidden sm:inline">Nudge</span>
+                    <span className="hidden sm:inline">Ping</span>
                   </button>
                 </div>
               </div>
 
-              {/* Row 2: Family Group Chat Input */}
               <form onSubmit={handleSendChat} className="flex items-center gap-2">
                 <input
                   type="text"
                   id="family-chat-input"
                   value={chatDraft}
                   onChange={(e) => setChatDraft(e.target.value)}
-                  placeholder={`Message family as ${viewingPlayer?.name ?? 'Player'}...`}
+                  placeholder={`Message family as ${
+                    currentUser?.name ?? viewingPlayer?.name ?? 'Player'
+                  }...`}
                   className="min-w-0 flex-1 rounded-full border border-slate-700/90 bg-slate-950/90 px-4 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
                 />
                 <button
@@ -644,7 +848,7 @@ export function App() {
         </main>
       </div>
 
-      {/* One-Tap Full London Board Map Drawer */}
+      {/* Modals */}
       <BoardMapModal
         isOpen={showBoardMap}
         roomName={activeRoom.name}
@@ -659,7 +863,6 @@ export function App() {
         onOpenManage={() => setShowManageModal(true)}
       />
 
-      {/* Mobile Standings Drawer */}
       {showMobileStandings && (
         <div
           className="fixed inset-0 z-40 flex items-end justify-center bg-slate-950/80 p-3 backdrop-blur-xs lg:hidden"
@@ -688,7 +891,7 @@ export function App() {
                 state={state}
                 viewingPlayerId={viewingPlayerId}
                 onSelectPlayer={(pid) => {
-                  setViewingPlayerId(pid);
+                  if (isDemo) setViewingPlayerId(pid);
                   setShowMobileStandings(false);
                 }}
                 onQuickTradeWith={(pid) => {
@@ -703,7 +906,6 @@ export function App() {
         </div>
       )}
 
-      {/* Title Deed / Property Inspector Modal */}
       <DeedModal
         tileId={selectedTileId}
         state={state}
@@ -713,7 +915,6 @@ export function App() {
         onAction={handleAction}
       />
 
-      {/* Manage Deeds & Houses Modal */}
       <ManagePropertiesModal
         isOpen={showManageModal}
         state={state}
@@ -723,7 +924,6 @@ export function App() {
         onAction={handleAction}
       />
 
-      {/* Async Trade Modal */}
       {showTradeModal && (
         <TradeModal
           key={`${viewingPlayerId}-${tradeTargetId ?? counterTrade?.id ?? 'inbox'}`}
@@ -741,23 +941,21 @@ export function App() {
         />
       )}
 
-      {/* Toast Notification */}
-      {toast && (
-        <div
-          role="status"
-          className={`animate-card-reveal fixed top-16 right-4 z-50 max-w-xs rounded-xl border px-4 py-2.5 text-xs font-bold shadow-2xl ${
-            toast.tone === 'error'
-              ? 'border-rose-500/60 bg-rose-950/95 text-rose-100'
-              : toast.tone === 'success'
-              ? 'border-emerald-500/60 bg-emerald-950/95 text-emerald-100'
-              : toast.tone === 'warning'
-              ? 'border-amber-500/60 bg-amber-950/95 text-amber-100'
-              : 'border-slate-600 bg-slate-900/95 text-slate-100'
-          }`}
-        >
-          {toast.message}
-        </div>
+      {currentUser && (
+        <ProfileModal
+          key={currentUser.updatedAt}
+          isOpen={showProfileModal}
+          profile={currentUser}
+          canEnablePush={Boolean(vapidPublicKey)}
+          onClose={() => setShowProfileModal(false)}
+          onUpdate={updateProfile}
+          onEnablePush={enablePushAlerts}
+          onDisablePush={disablePushAlerts}
+          onLogout={logout}
+        />
       )}
+
+      {toastNode}
     </div>
   );
 }
